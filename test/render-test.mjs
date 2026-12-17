@@ -9,7 +9,9 @@ const errors = [];
 w.addEventListener('error', e => errors.push(e.message));
 let sock;
 w.WebSocket = class { constructor() { sock = this; this.readyState = 1; this.sent = []; setTimeout(() => this.onopen && this.onopen(), 0); } send(x) { this.sent.push(JSON.parse(x)); } close() {} };
-w.fetch = async () => ({ json: async () => [] });
+w.fetch = async (u) => ({ ok: true, json: async () => String(u).includes('ai-check') ? { key: true, ok: true, ms: 300 } : [] });
+w.navigator.wakeLock = {};
+w.confirm = () => true;
 w.localStorage.setItem('fg_code', 'TEST'); w.localStorage.setItem('fg_pid_TEST', 'x');
 w.eval(readFileSync('public/app.js', 'utf8'));
 await new Promise(r => setTimeout(r, 10));
@@ -23,11 +25,39 @@ for (const v of [lobby, ...views]) {
   phases[key] = (phases[key] || 0) + 1;
   if (!w.document.querySelector('#app').textContent.trim()) errors.push('empty screen ' + key);
 }
+// 도입 화면 넘기기
+const intro = views.find(v => v.phase === 'intro');
+sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: intro }) });
+const t = () => w.document.querySelector('#app').textContent;
+if (!t().includes('사건의 배경')) errors.push('intro page 1');
+w.document.querySelector('[data-act=ipage]').click();
+if (!t().includes('게임 방식')) errors.push('intro page 2');
+w.document.querySelectorAll('[data-act=ipage]')[1].click();
+if (!t().includes('화면 사용법') || !w.document.querySelector('[data-act=ready]')) errors.push('intro page 3');
+// 방 할 일 접기
+const room = views.find(v => v.phase === 'room');
+sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: room }) });
+if (!t().includes('이 방에서 할 일')) errors.push('task box');
+w.document.querySelector('[data-act=fold]').click();
+if (t().includes('2. ')) errors.push('fold');
+// 연결 끊김 안내
+sock.onclose();
+if (w.document.querySelector('#reconn').classList.contains('hidden')) errors.push('reconnect banner');
 // 버튼 몇 개 눌러 보기
 const last = views.find(v => v.phase === 'final');
 sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: last }) });
 w.document.querySelector('[data-act=askp]').click();
 w.document.querySelector('[data-act=notes]').click();
+// 첫 화면 연결 점검
+w.document.querySelector('[data-act=newgame]')?.click();
+const final = views.find(v => v.phase === 'end');
+sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: final }) });
+w.document.querySelector('[data-act=newgame]').click();
+w.document.querySelector('[data-act=check]').click();
+await new Promise(r => setTimeout(r, 50));
+const chk = w.document.querySelector('#chkBox').textContent;
+if (!chk.includes('게임 서버') || !chk.includes('사용 가능')) errors.push('check: ' + chk);
+console.log('check:', chk.replace(/\s+/g, ' '));
 console.log(phases, 'sent:', sock.sent.map(m => m.t).join(','));
 if (errors.length) { console.log('ERRORS', [...new Set(errors)].slice(0, 10)); process.exit(1); }
 console.log('render ok');

@@ -70,3 +70,5 @@ svg.scene text { cursor: pointer; user-select: none; }
 .qa { font-size: 15px; margin: 6px 0; }
 .qa b { color: #f2c46d; }
 .stars { font-size: 34px; text-align: center; letter-spacing: 4px; }
+#net { font-size: 14px; }
+#reconn { position: sticky; top: 46px; z-index: 6; background: #6b2a2a; color: #fff; text-align: center; padding: 8px; font-size: 15px; }

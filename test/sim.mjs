@@ -19,6 +19,14 @@ async function game(profiles, opts = {}) {
   const send = (pidOrWs, m) => room.onMessage(typeof pidOrWs === 'string' ? wsOf(pidOrWs) : pidOrWs, JSON.stringify(m));
   const views = () => { for (const w of socks) { const v = room.viewFor(pidOf(w)); if (CAP.length < 1500) CAP.push(JSON.parse(JSON.stringify(v))); } };
   const lastState = w => [...w.msgs].reverse().find(m => m.t === 'state').v;
+  // 연결 상태: ping 전에는 보통, 빠른 ping은 좋음, 느린 ping은 약함
+  await send(socks[0], { t: 'ping', c: 1, rtt: 50 });
+  if (len => 0, room.viewFor(pidOf(socks[0])).players[0].net !== 'good') throw new Error('net good');
+  if (socks.length > 1) {
+    await send(socks[1], { t: 'ping', c: 1, rtt: 2000 });
+    if (room.viewFor(pidOf(socks[0])).players[1].net !== 'weak') throw new Error('net weak');
+    if (!socks[0].msgs.some(m => m.t === 'pong')) throw new Error('no pong');
+  }
   await send(socks[0], { t: 'start' });
   if (S.phase !== 'intro') throw new Error('no intro');
   views();

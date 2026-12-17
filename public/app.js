@@ -10,7 +10,18 @@ const SHADOW_POOL = ['⌛', '☂️', '🔑', '🎩', '🧸', '🎻', '🧭', '�
 
 let V = null, ws = null, offset = 0, wantClose = false;
 let profile = JSON.parse(localStorage.getItem('fg_profile') || 'null') || { name: '', age: 'adult', diff: 3 };
-let ui = { notes: false, elim: new Set(), lastPhaseKey: '', sections: {} };
+let ui = { notes: false, elim: new Set(), lastPhaseKey: '', sections: {}, introPage: 0, fold: {} };
+let net = { up: false, rtt: null, lastPong: 0, check: null, ai: null };
+const NET_DOT = { good: '🟢', ok: '🟡', weak: '🟠', off: '🔴' };
+const NET_TXT = { good: '연결 좋음', ok: '연결 보통', weak: '연결 약함', off: '끊김' };
+const ROOM_TASK = [
+  ['내 목록의 물건을 그림에서 찾아 눌러요. 남의 물건이나 엉뚱한 곳을 누르면 시간이 줄어요.', '키 물건 숫자와 순서 단서를 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
+  ['짝과 서로 다른 사진을 말로 비교해 달라진 곳을 찾아 눌러요.', '바닥에 떨어진 증거와 옷 색 표로 범인이 아닌 사람을 골라요.'],
+  ['지도 담당이 말로 길을 알려 주고, 걷는 담당이 버튼으로 움직여요.', '첫 구간에서 나온 발자국과 신발 표로 범인이 아닌 사람을 골라요.'],
+  ['카드를 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요.', '짝을 맞추면 나오는 쪽지와 용의자들의 말을 비교해 거짓말쟁이를 골라요.'],
+  ['각자 맡은 톱니 미니게임을 끝내면 글자 조각이 수첩에 생겨요.', '조각을 서로 말해 이어 붙이면 범인이 새벽 태엽을 숨긴 곳이 돼요.'],
+  ['용의자에게 질문해 단서를 확인하고, 범인·숨긴 곳·방법을 모두 같게 골라요.', '고발할 때 근거를 한 문장 적으면 보너스 별을 받을 수 있어요.'],
+];
 
 // ---------- 연결 ----------
 function store(k, v) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
@@ -21,6 +32,7 @@ function connect(code) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?code=${code}`);
   ws.onopen = () => {
+    net.up = true; net.lastPong = Date.now(); renderNet();
     const pid = localStorage.getItem('fg_pid_' + code);
     ws.send(JSON.stringify({ t: 'join', pid, ...profile }));
   };
@@ -28,6 +40,7 @@ function connect(code) {
     const m = JSON.parse(ev.data);
     if (m.t === 'joined') store('fg_pid_' + m.code, m.pid);
     else if (m.t === 'state') { offset = m.now - Date.now(); V = m.v; render(); }
+    else if (m.t === 'pong') { net.rtt = Date.now() - m.c; net.lastPong = Date.now(); renderNet(); }
     else if (m.t === 'toast') toast(m.msg, m.kind);
     else if (m.t === 'bump') { toast('벽이에요!', 'bad'); }
     else if (m.t === 'err') {
@@ -36,9 +49,30 @@ function connect(code) {
     }
   };
   ws.onclose = () => {
+    net.up = false; renderNet();
     if (wantClose) return;
     setTimeout(() => { if (!wantClose) connect(code); }, 1500);
   };
+}
+
+setInterval(() => {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'ping', c: Date.now(), rtt: net.rtt }));
+  renderNet();
+}, 4000);
+
+function myNet() {
+  if (!net.up) return 'off';
+  if (Date.now() - net.lastPong > 12000) return 'weak';
+  if (net.rtt === null) return 'ok';
+  return net.rtt < 300 ? 'good' : net.rtt < 900 ? 'ok' : 'weak';
+}
+
+function renderNet() {
+  const q = V ? myNet() : null;
+  const dot = $('#net');
+  if (dot) { dot.textContent = q ? NET_DOT[q] : ''; dot.title = q ? NET_TXT[q] : ''; }
+  const b = $('#reconn');
+  if (b) b.classList.toggle('hidden', !V || wantClose || q !== 'off');
 }
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
@@ -91,6 +125,8 @@ function render() {
   if (p === 'result') return renderResult();
   if (p === 'end') return renderEnd();
   const hint = V.hint ? [['hint', `<div class="card">💡 <b>힌트 ${V.hint.lv}</b> ${esc(V.hint.text)}</div>`]] : [];
+  const t = ROOM_TASK[V.roomIdx], folded = ui.fold[V.roomIdx];
+  hint.unshift(['task', t ? `<div class="card" data-act="fold" style="padding:8px 12px"><b>🎯 이 방에서 할 일</b> <span class="muted">${folded ? '펼치기 ▾' : '접기 ▴'}</span>${folded ? '' : `<p>1. ${esc(t[0])}</p><p>2. ${esc(t[1])}</p>`}</div>` : '']);
   if (p === 'final') return sections([...hint, ...renderFinal()]);
   const r = [renderR1, renderR2, renderR3, renderR4, renderR5][V.roomIdx];
   sections([...hint, ...r()]);
@@ -123,9 +159,51 @@ function renderHome() {
     ['go', `<button class="main" data-act="create">새 방 만들기</button>
       <div class="card"><h3>방 코드로 들어가기</h3><div class="row"><input id="codeIn" maxlength="4" placeholder="ABCD" value="${esc(pre)}" style="text-transform:uppercase"><button data-act="joinCode">들어가기</button></div>
       ${saved ? `<button style="width:100%;margin-top:8px" data-act="rejoin" data-code="${esc(saved)}">하던 방 ${esc(saved)}으로 돌아가기</button>` : ''}</div>`],
+    ['chk', `<div class="card"><h3>📶 연결 점검</h3><div id="chkBox">${checkHtml()}</div>
+      <button style="width:100%;margin-top:8px" data-act="check" ${net.check === 'run' ? 'disabled' : ''}>${net.check ? '다시 점검' : '연결 점검하기'}</button></div>`],
     ['rec', `<div class="card" id="recBox"><h3>🏆 역대 기록</h3><p class="muted">불러오는 중…</p></div>`],
   ]);
   loadRecords();
+}
+
+function checkHtml() {
+  const c = net.check;
+  if (!c) return '<p class="muted">게임 전에 서버와 AI가 잘 연결되는지 확인해요.</p>';
+  if (c === 'run') return '<p class="muted">점검하는 중…</p>';
+  const row = (ok, label, txt) => `<div class="sus"><span>${ok === true ? '🟢' : ok === 'mid' ? '🟡' : '🔴'} ${label}</span><span class="muted">${esc(txt)}</span></div>`;
+  return row(c.server, '게임 서버', c.serverTxt) + row(c.ai, 'AI 대사 (Gemini)', c.aiTxt) + row(c.wake, '화면 꺼짐 방지', c.wakeTxt);
+}
+
+async function runCheck() {
+  net.check = 'run'; ui.sections = {}; render();
+  const c = {};
+  const times = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    try { const r = await fetch('/api/health', { cache: 'no-store' }); if (r.ok) times.push(performance.now() - t0); } catch { }
+  }
+  if (!times.length) { c.server = false; c.serverTxt = '연결 안 됨. 와이파이나 데이터를 확인해 주세요'; }
+  else {
+    const ms = Math.round(times.sort((a, b) => a - b)[Math.floor(times.length / 2)]);
+    c.server = ms < 400 ? true : ms < 1000 ? 'mid' : false;
+    c.serverTxt = `${ms}ms ${ms < 400 ? '좋음' : ms < 1000 ? '보통' : '느림'}`;
+  }
+  try {
+    const a = await (await fetch('/api/ai-check', { cache: 'no-store' })).json();
+    net.ai = a;
+    c.ai = a.ok ? true : 'mid';
+    c.aiTxt = a.ok ? '사용 가능' : a.key ? '응답 없음, 기본 대사로 진행' : '키 없음, 기본 대사로 진행';
+  } catch { c.ai = 'mid'; c.aiTxt = '확인 못 함, 기본 대사로 진행'; }
+  c.wake = 'wakeLock' in navigator ? true : 'mid';
+  c.wakeTxt = c.wake === true ? '지원' : '미지원, 화면 자동 꺼짐을 길게 해 주세요';
+  net.check = c; ui.sections = {}; render();
+}
+
+async function loadAi() {
+  if (net.ai) return;
+  net.ai = 'loading';
+  try { net.ai = await (await fetch('/api/ai-check', { cache: 'no-store' })).json(); } catch { net.ai = { key: false, ok: false }; }
+  ui.sections = {}; render();
 }
 
 let recLoaded = false;
@@ -144,27 +222,51 @@ function saveProfile() {
 }
 
 // ---------- 대기실 ----------
+function aiLine() {
+  const a = net.ai;
+  if (!a || a === 'loading') return '🤖 AI 대사 확인 중…';
+  return a.ok ? '🟢 AI 대사(Gemini) 사용 가능' : '🟡 AI 대사는 쉬어요. 기본 대사로 진행해요';
+}
+
 function renderLobby() {
+  loadAi();
   const me = V.me, host = V.hostId === me.id;
   const link = `${location.origin}/?code=${V.code}`;
   sections([
     ['lob', `<h2>대기실</h2><div class="card"><p class="muted">방 코드</p><div class="big">${esc(V.code)}</div>
       <button style="width:100%" data-act="share" data-link="${esc(link)}">초대 링크 보내기</button></div>`],
-    ['pl', `<div class="card"><h3>탐정단 (${V.players.length}/4)</h3>${V.players.map(p => `<div class="sus"><span>${p.id === V.hostId ? '👑 ' : ''}${esc(p.name)}${p.id === me.id ? ' (나)' : ''}</span><span class="muted">${AGES.find(a => a[0] === p.age)[1]} · ${DIFFS[p.diff - 1][1]}${p.on ? '' : ' · 끊김'}</span></div>`).join('')}</div>`],
+    ['pl', `<div class="card"><h3>탐정단 (${V.players.length}/4)</h3>${V.players.map(p => `<div class="sus"><span>${NET_DOT[p.net] || '🟡'} ${p.id === V.hostId ? '👑 ' : ''}${esc(p.name)}${p.id === me.id ? ' (나)' : ''}</span><span class="muted">${AGES.find(a => a[0] === p.age)[1]} · ${DIFFS[p.diff - 1][1]} · ${NET_TXT[p.net] || ''}</span></div>`).join('')}
+      <p class="muted">${aiLine()}</p></div>`],
     ['me', `<div class="card"><h3>내 난이도 바꾸기</h3><div class="row">${DIFFS.map(([k, n]) => `<button data-act="ldiff" data-v="${k}" class="${me.diff === k ? 'sel' : ''}">${n}</button>`).join('')}</div></div>`],
     ['st', host ? `<button class="main" data-act="start">${V.players.length < 4 ? `${V.players.length}명으로 ` : ''}시작하기</button><p class="muted">4명이 모두 들어오면 시작해 주세요.</p>` : `<p class="muted" style="text-align:center">방장이 시작하기를 누르면 시작해요.</p>`],
   ]);
 }
 
-// ---------- 도입 ----------
+// ---------- 도입: 배경, 게임 방식, 화면 사용법 ----------
 function renderIntro() {
-  const me = V.me, readyN = V.players.filter(p => p.ready).length;
-  sections([
-    ['intro', `<h1>🕰️ 태엽 저택의 비밀</h1><div class="card"><p>${esc(V.story.intro)}</p></div>`],
-    ['sus', `<div class="card"><h3>용의자</h3>${V.suspects.map(s => `<div class="sus" style="display:block"><b>${esc(s.role)} ${esc(s.name)}</b><div class="muted">${esc(s.line)}</div></div>`).join('')}</div>`],
-    ['how', `<div class="card"><h3>규칙</h3><p>방마다 미니게임으로 단서를 모으고, 추리해서 문을 열어요. 단서는 찾은 사람 수첩에만 보이니 서로 말로 알려 주세요.</p><p>틀리면 시간이 줄고, 남은 시간이 많을수록 별을 더 받아요. 시간이 다 돼도 틱톡이 도와주니 끝까지 갈 수 있어요.</p></div>`],
-    ['rd', readyButton(readyN)],
-  ]);
+  const readyN = V.players.filter(p => p.ready).length;
+  const iAmReady = V.players.find(p => p.id === V.me.id)?.ready;
+  const pg = iAmReady ? 2 : ui.introPage;
+  const dots = `<p class="muted" style="text-align:center">${[0, 1, 2].map(i => i === pg ? '●' : '○').join(' ')}</p>`;
+  const nav = (back, next) => `<div class="row">${back ? `<button data-act="ipage" data-v="${pg - 1}">이전</button>` : ''}${next ? `<button class="main" style="margin-top:0" data-act="ipage" data-v="${pg + 1}">다음</button>` : ''}</div>`;
+  const pages = [
+    [['i1', `<h1>🕰️ 사건의 배경</h1>${dots}<div class="card"><p>${esc(V.story.intro)}</p></div>`],
+     ['i2', `<div class="card"><h3>용의자</h3>${V.suspects.map(s => `<div class="sus" style="display:block"><b>${esc(s.role)} ${esc(s.name)}</b><div class="muted">${esc(s.line)}</div></div>`).join('')}</div>`],
+     ['i3', nav(false, true) + `<button style="width:100%;margin-top:8px" data-act="skipIntro">설명 건너뛰기 (해 본 사람)</button>`]],
+    [['i1', `<h1>🧩 게임 방식</h1>${dots}`],
+     ['i2', `<div class="card"><h3>🚪 방 5개와 마지막 고발</h3><p>현관 홀, 서재, 정원 미로, 부엌, 시계탑을 차례로 풀고, 마지막에 범인·숨긴 곳·방법을 고발해요.</p></div>
+       <div class="card"><h3>🗣️ 단서는 말로 나눠요</h3><p>단서는 찾은 사람 폰에만 보여요. 내 폰에 나온 것을 소리 내어 알려 줘야 다 같이 풀 수 있어요.</p></div>
+       <div class="card"><h3>⏱️ 시간과 별</h3><p>방마다 제한 시간이 있어요. 시간이 많이 남을수록 별을 더 받아요(최대 3개). 틀리면 <b>내 난이도만큼</b> 시간이 줄어요(쉬움 15초, 보통 30초, 어려움 45초).</p>
+       <p>시간이 다 돼도 끝나지 않아요. 연장전에서 틱톡이 1분마다 도와주니 끝까지 갈 수 있어요.</p></div>`],
+     ['i3', nav(true, true)]],
+    [['i1', `<h1>📱 화면 사용법</h1>${dots}`],
+     ['i2', `<div class="card"><h3>📒 수첩</h3><p>아래쪽 수첩 버튼에 내가 얻은 단서가 모여요.</p></div>
+       <div class="card"><h3>💡 힌트</h3><p>막히면 힌트 버튼을 눌러요. 3단계까지 있고, 쓸 때마다 내 난이도만큼 시간이 줄어요.</p></div>
+       <div class="card"><h3>👑 방장</h3><p>방이 끝날 때마다 모두 "준비됐어요"를 누르면 다음 방으로 가요. 누가 늦으면 방장이 "기다리지 않고 진행"을 누를 수 있어요.</p></div>
+       <div class="card"><h3>📶 연결</h3><p>위쪽 점이 내 연결 상태예요. 🟢 좋음, 🟡 보통, 🟠 약함, 🔴 끊김. 끊겨도 자동으로 다시 들어가요.</p></div>`],
+     ['i3', (iAmReady ? '' : nav(true, false)) + readyButton(readyN)]],
+  ];
+  sections(pages[pg]);
 }
 
 function readyButton(readyN) {
@@ -191,7 +293,6 @@ function renderR1() {
   const r = V.r;
   const scene = `<svg class="scene" viewBox="0 0 360 480">${r.scene.map(i => `<text data-act="tap" data-id="${i.id}" x="${i.x}" y="${i.y}" font-size="${i.s}" text-anchor="middle" dominant-baseline="central" transform="rotate(${i.rot} ${i.x} ${i.y})" opacity="${i.f ? 0.22 : 1}">${i.e}</text>`).join('')}</svg>`;
   return [
-    ['r1i', `<p class="muted">내 목록의 물건을 그림에서 찾아 누르세요. 다 찾으면 키 물건 뒤 숫자가 수첩에 생겨요.</p>`],
     ['r1s', scene],
     ['r1l', `<div class="card"><h3>내가 찾을 것</h3><div class="list">${r.list.map(i => `<span class="${i.pic ? 'pic' : ''} ${i.f ? 'done' : ''}">${esc(i.label)}</span>`).join('')}</div>
       <p class="muted">키 물건: ${r.keys.map(k => `${k.e}${k.mine ? '(내 것)' : ''}`).join(' ')} · 전체 ${r.progress.found}/${r.progress.total}</p></div>`],
@@ -274,7 +375,6 @@ function dpad() {
 function renderR4() {
   const r = V.r;
   return [
-    ['r4i', `<p>카드 뒤 그림은 내 폰에만 보여요. 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요. 짝을 맞추면 쪽지가 수첩에 생겨요.</p>`],
     ['r4c', `<div class="card"><h3>내 카드</h3><div class="cards">${r.cards.map(c => `<button data-act="flip" data-id="${c.id}" class="${c.done ? 'done' : c.s ? 'face' : ''}">${c.s || '❔'}</button>`).join('')}</div>
       <p class="muted">짝 ${r.pairs.done}/${r.pairs.total}${r.upBy.length ? ` · 지금 뒤집은 사람: ${esc(r.upBy.join(', '))}` : ''}</p></div>`],
     ['r4q', `<div class="card"><h3>🗣️ 용의자들의 말</h3>${r.claims.map(c => `<p>${esc(c)}</p>`).join('')}</div>`],
@@ -286,8 +386,7 @@ function renderR4() {
 const GAME_NAME = { shadow: '그림자 맞추기', simon: '톱니 불빛 순서', pendulum: '진자 멈추기', pipe: '톱니 길 잇기' };
 function renderR5() {
   const r = V.r;
-  const list = [['r5i', `<p>톱니 네 개를 모두 맞추면 시계가 움직여요. 성공하면 글자 조각이 내 수첩에 생겨요.</p>
-    <div class="card">${r.games.map(g => `<div class="sus"><span>⚙️ ${GAME_NAME[g.game]} · ${esc(g.owner)}</span><span>${g.done ? '✔' : '…'}</span></div>`).join('')}</div>`]];
+  const list = [['r5i', `<div class="card">${r.games.map(g => `<div class="sus"><span>⚙️ ${GAME_NAME[g.game]} · ${esc(g.owner)}</span><span>${g.done ? '✔' : '…'}</span></div>`).join('')}</div>`]];
   for (const g of r.games.filter(g => g.mine)) {
     list.push(['g-' + g.game, g.done ? `<div class="card good">✔ ${GAME_NAME[g.game]} 완료! 조각은 수첩에 있어요.</div>` : `<div class="card"><h3>⚙️ ${GAME_NAME[g.game]}</h3><div class="gw" data-game="${g.game}" data-params='${esc(JSON.stringify(g.params))}'></div></div>`]);
   }
@@ -410,7 +509,6 @@ function renderFinal() {
   const mine = r.mine || {};
   const sel = (name, opts, cur) => `<select data-pick="${name}"><option value="">고르세요</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   return [
-    ['fi', `<p>용의자에게 질문하고, 범인·숨긴 곳·방법을 모두 같게 골라야 고발할 수 있어요.</p>`],
     ['fa', `<div class="card"><h3>🗣️ 심문</h3>
       <select id="askWho">${sus.map(s => `<option value="${s.id}">${esc(s.role)} ${esc(s.name)}</option>`).join('')}</select>
       <div class="row" style="margin-top:8px">${Object.entries(r.ask.presets).map(([k, q]) => `<button data-act="askp" data-k="${k}" style="font-size:14px">${esc(q)}</button>`).join('')}</div>
@@ -470,7 +568,16 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (a === 'ldiff') { profile.diff = +el.dataset.v; saveProfile(); return send({ t: 'update', diff: profile.diff }); }
-  if (a === 'start') return send({ t: 'start' });
+  if (a === 'start') {
+    const weak = V.players.filter(p => p.net === 'weak' || p.net === 'off');
+    if (weak.length && !confirm(`${weak.map(p => p.name).join(', ')} 연결이 약해요. 그래도 시작할까요?`)) return;
+    ui.introPage = 0;
+    return send({ t: 'start' });
+  }
+  if (a === 'check') return runCheck();
+  if (a === 'ipage') { ui.introPage = Math.max(0, Math.min(2, +el.dataset.v)); window.scrollTo(0, 0); return render(); }
+  if (a === 'skipIntro') { ui.introPage = 2; return send({ t: 'ready' }); }
+  if (a === 'fold') { ui.fold[V.roomIdx] = !ui.fold[V.roomIdx]; return render(); }
   if (a === 'ready') return send({ t: 'ready' });
   if (a === 'force') return send({ t: 'force' });
   if (a === 'notes') { ui.notes = !ui.notes; return renderDrawer(); }
@@ -494,7 +601,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'askp') return send({ t: 'ask', sid: +$('#askWho').value, preset: el.dataset.k });
   if (a === 'askf') { const q = $('#askQ').value.trim(); if (!q) return; $('#askQ').value = ''; return send({ t: 'ask', sid: +$('#askWho').value, q }); }
   if (a === 'accuse') return send({ t: 'accuse', reason: $('#reason').value });
-  if (a === 'newgame') { wantClose = true; store('fg_code', null); ws?.close(); V = null; ui = { notes: false, elim: new Set(), sections: {} }; recLoaded = false; history.replaceState(null, '', '/'); return render(); }
+  if (a === 'newgame') { wantClose = true; store('fg_code', null); ws?.close(); V = null; ui = { notes: false, elim: new Set(), sections: {}, introPage: 0, fold: {} }; recLoaded = false; history.replaceState(null, '', '/'); return render(); }
 });
 
 document.addEventListener('change', (e) => {

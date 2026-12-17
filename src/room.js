@@ -117,6 +117,7 @@ export class GameRoom {
     if (typeof m !== 'object' || !m) return;
     const s = this.s;
     if (m.t === 'join') return this.join(ws, m);
+    if (m.t === 'ping') return this.onPing(ws, m);
     const pid = this.sockets.get(ws);
     if (!pid) return this.sendTo(ws, { t: 'err', msg: '먼저 입장해 주세요.' });
     const me = this.player(pid);
@@ -147,6 +148,28 @@ export class GameRoom {
     if (r === 4) return this.r5(pid, m);
     if (r === 5) return this.fin(pid, m);
   }
+
+  // 연결 상태: 폰이 4초마다 ping을 보내고, 직전 왕복 시간(ms)을 함께 알려 준다
+  onPing(ws, m) {
+    this.sendTo(ws, { t: 'pong', c: m.c });
+    const pid = this.sockets.get(ws);
+    if (!pid) return;
+    const net = (this.net ||= {});
+    const before = this.netOf(pid);
+    net[pid] = { at: Date.now(), rtt: Number.isFinite(m.rtt) ? Math.max(0, Math.min(60000, m.rtt)) : (net[pid]?.rtt ?? null) };
+    if (this.netOf(pid) !== before) this.broadcast();
+  }
+
+  netOf(pid) {
+    if (!this.connectedIds().includes(pid)) return 'off';
+    const n = (this.net || {})[pid];
+    if (!n) return 'ok';
+    if (Date.now() - n.at > 12000) return 'weak';
+    if (n.rtt === null) return 'ok';
+    return n.rtt < 300 ? 'good' : n.rtt < 900 ? 'ok' : 'weak';
+  }
+
+  netSig() { return (this.s?.players || []).map(p => this.netOf(p.id)).join(','); }
 
   applyProfile(p, m) {
     if (typeof m.name === 'string') p.name = m.name.trim().slice(0, 8) || p.name;
@@ -271,6 +294,10 @@ export class GameRoom {
 
   tick() {
     const s = this.s;
+    if (s && this.sockets.size) {
+      const sig = this.netSig();
+      if (sig !== this.lastNetSig) { const first = this.lastNetSig === undefined; this.lastNetSig = sig; if (!first) this.broadcast(); }
+    }
     if (!s || !s.timer || (s.phase !== 'room' && s.phase !== 'final')) return;
     const t = s.timer, now = Date.now();
     let changed = false;
@@ -670,7 +697,7 @@ export class GameRoom {
     const conn = this.connectedIds();
     const v = {
       code: s.code, phase: s.phase, me, hostId: s.hostId, aiOn: !!this.env.GEMINI_API_KEY,
-      players: s.players.map(p => ({ id: p.id, name: p.name, age: p.age, diff: p.diff, on: conn.includes(p.id), ready: s.ready.includes(p.id) })),
+      players: s.players.map(p => ({ id: p.id, name: p.name, age: p.age, diff: p.diff, on: conn.includes(p.id), net: this.netOf(p.id), ready: s.ready.includes(p.id) })),
       roomIdx: s.roomIdx, roomName: ROOM_NAMES[s.roomIdx] || '',
       timer: s.timer ? { endsAt: s.timer.endsAt, limit: s.timer.limit, overtime: s.timer.overtime } : null,
       results: s.results, log: s.log.filter(l => !l.to || l.to.includes(pid)).slice(-6).map(l => l.text),
