@@ -10,10 +10,14 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
   const note = (x) => { if (diag) (diag.tried ||= []).push(x); };
   if (!env.GEMINI_API_KEY) { if (diag) diag.reason = 'no_key'; return null; }
   const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...MODELS] : MODELS;
+  const deadline = Date.now() + timeoutMs;
   for (const m of models) {
     if (dead.has(m)) continue;
+    const left = deadline - Date.now();
+    if (left < 1500) break;
+    // 한 모델이 오래 붙잡지 않게 나눠 쓴다. 느리면 다음 모델로 넘어간다.
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), Math.min(left, Math.max(5000, timeoutMs / 2)));
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
         method: 'POST',
@@ -44,7 +48,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
       clearTimeout(timer);
       note({ model: m, http: 0, status: e?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK', msg: clean(e?.message) });
       if (diag) diag.reason = e?.name === 'AbortError' ? 'timeout' : 'network';
-      return null;
+      continue;
     }
   }
   return null;
