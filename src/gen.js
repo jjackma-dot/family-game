@@ -1,0 +1,380 @@
+// 판마다 새 사건과 방 문제를 만드는 코드. 정답은 서버에만 남는다.
+import { ITEMS, CARD_SYMBOLS, SUSPECTS, COLORS, SHOES, ALIBI_PLACES, HIDE_PLACES, METHODS } from './content.js';
+
+export const rnd = (n) => Math.floor(Math.random() * n);
+export const pick = (a) => a[rnd(a.length)];
+export function shuffle(a) {
+  const b = a.slice();
+  for (let i = b.length - 1; i > 0; i--) { const j = rnd(i + 1); [b[i], b[j]] = [b[j], b[i]]; }
+  return b;
+}
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+export function avgDiff(players) {
+  const s = players.reduce((a, p) => a + p.diff, 0) / Math.max(1, players.length);
+  return clamp(Math.round(s), 1, 3);
+}
+
+// ---------- 사건 ----------
+export function makeCase(players) {
+  const avg = avgDiff(players);
+  const n = [3, 4, 5][avg - 1];
+  const sus = shuffle(SUSPECTS).slice(0, n).map((s, i) => ({ id: i, ...s }));
+  const culprit = rnd(n);
+  const others = shuffle(sus.filter(s => s.id !== culprit).map(s => s.id));
+  const e2 = others.slice(0, n === 5 ? 2 : 1);           // 서재(단추)에서 제외될 사람
+  const e3 = n >= 4 ? others.slice(e2.length, e2.length + 1) : []; // 정원(발자국)에서 제외될 사람
+  const innocentLeft = others.find(id => !e2.includes(id) && !e3.includes(id));
+
+  const colors = shuffle(COLORS);
+  const C = colors[0];
+  let ci = 1;
+  const shoes = shuffle(SHOES);
+  const S = shoes[0];
+  let si = 1;
+  for (const s of sus) {
+    s.color = e2.includes(s.id) ? colors[ci++] : C;
+    s.shoe = e3.includes(s.id) ? shoes[si++] : (e2.includes(s.id) ? pick(SHOES) : S);
+  }
+  // 알리바이: 무고한 사람은 서로 다른 곳에 진짜로 있었고, 범인은 빈 곳에 있었다고 거짓말
+  const places = shuffle(ALIBI_PLACES);
+  let pi = 0;
+  for (const s of sus) {
+    if (s.id === culprit) continue;
+    s.truth = places[pi]; s.claim = places[pi]; pi++;
+  }
+  const culp = sus[culprit];
+  culp.claim = places[pi];
+  culp.truth = { n: '서재', doing: '태엽 상자를 열고 있었다' };
+
+  const hide = pick(HIDE_PLACES);
+  const method = pick(METHODS);
+  const hearer = innocentLeft ?? others[0];
+  return {
+    n, avg, suspects: sus, culprit, e2, e3, innocentLeft,
+    button: C, footprint: S, hide, method, hearer,
+    hideOptions: shuffle([hide, ...shuffle(HIDE_PLACES.filter(h => h !== hide)).slice(0, 3)]),
+    methodOptions: METHODS,
+  };
+}
+
+// ---------- 방 1: 숨은그림찾기 + 순서 추리 ----------
+function placeItems(items, W, H) {
+  const placed = [];
+  for (const it of items) {
+    let best = null, bestD = -1;
+    for (let t = 0; t < 40; t++) {
+      const x = 20 + Math.random() * (W - 40), y = 20 + Math.random() * (H - 40);
+      let d = Infinity;
+      for (const p of placed) d = Math.min(d, Math.hypot(p.x - x, p.y - y) - (p.s + it.s) / 2);
+      if (d > bestD) { bestD = d; best = { x, y }; }
+      if (d > 6) break;
+    }
+    placed.push({ ...it, x: Math.round(best.x), y: Math.round(best.y) });
+  }
+  return placed;
+}
+
+function permutations(a) {
+  if (a.length <= 1) return [a];
+  const out = [];
+  a.forEach((v, i) => permutations([...a.slice(0, i), ...a.slice(i + 1)]).forEach(p => out.push([v, ...p])));
+  return out;
+}
+
+export function makeOrderClues(order, labels) {
+  // order: 키 번호들의 실제 순서. labels[k]: 화면에 보일 이름
+  const pos = {}; order.forEach((k, i) => pos[k] = i);
+  const keys = order.slice();
+  const all = permutations(keys);
+  const cands = [];
+  for (const a of keys) for (const b of keys) if (a !== b) {
+    if (pos[a] < pos[b]) cands.push({ txt: `${labels[a]} 숫자는 ${labels[b]} 숫자보다 앞이에요.`, ok: p => p.indexOf(a) < p.indexOf(b) });
+    if (pos[b] === pos[a] + 1) cands.push({ txt: `${labels[a]} 숫자 바로 다음이 ${labels[b]} 숫자예요.`, ok: p => p.indexOf(b) === p.indexOf(a) + 1 });
+  }
+  for (const a of keys) {
+    if (pos[a] === 0) cands.push({ txt: `${labels[a]} 숫자가 맨 앞이에요.`, ok: p => p[0] === a });
+    if (pos[a] === 3) cands.push({ txt: `${labels[a]} 숫자가 맨 끝이에요.`, ok: p => p[3] === a });
+  }
+  const sh = shuffle(cands);
+  const chosen = [];
+  let remaining = all;
+  for (const c of sh) {
+    const next = remaining.filter(c.ok);
+    if (next.length < remaining.length) { chosen.push(c); remaining = next; }
+    if (remaining.length === 1) break;
+  }
+  // 군더더기 빼기
+  for (let i = chosen.length - 1; i >= 0; i--) {
+    const without = chosen.filter((_, j) => j !== i);
+    if (all.filter(p => without.every(c => c.ok(p))).length === 1) chosen.splice(i, 1);
+  }
+  return chosen.map(c => c.txt);
+}
+
+export function makeRoom1(players) {
+  const P = players.length;
+  const per = players.map(p => [4, 6, 8][p.diff - 1]);
+  const total = per.reduce((a, b) => a + b, 0);
+  const bank = shuffle(ITEMS);
+  const targets = bank.slice(0, total);
+  const decoys = bank.slice(total, total + 12);
+  const sizeFor = d => [36, 28, 21][d - 1];
+  let k = 0;
+  const lists = players.map((p, i) => {
+    const l = targets.slice(k, k + per[i]); k += per[i];
+    return l.map(it => ({ ...it, owner: p.id, s: sizeFor(p.diff) }));
+  });
+  // 키 물건 4개: 플레이어에게 돌아가며 배정 (목록의 앞쪽 물건)
+  const keyItems = [];
+  for (let j = 0; j < 4; j++) {
+    const pl = j % P;
+    const idx = Math.floor(j / P);
+    keyItems.push({ e: lists[pl][idx].e, n: lists[pl][idx].n, owner: players[pl].id, digit: rnd(10) });
+  }
+  const order = shuffle([0, 1, 2, 3]);
+  const code = order.map(j => keyItems[j].digit).join('');
+  const labels = keyItems.map(k => k.e);
+  const clues = makeOrderClues(order, labels);
+  const all = shuffle([...lists.flat(), ...decoys.map(it => ({ ...it, owner: null, s: 22 + rnd(10) }))]);
+  const scene = placeItems(all, 360, 480).map((it, i) => ({ id: i, e: it.e, x: it.x, y: it.y, s: it.s, rot: rnd(50) - 25, owner: it.owner, n: it.n, r: it.r }));
+  // 단서는 키 주인이 아닌 사람에게 우선 배정
+  const clueOwner = clues.map((_, i) => players[(i + 1) % P].id);
+  return { scene, keyItems, order, code, clues, clueOwner, found: {} };
+}
+
+// ---------- 방 2: 틀린그림찾기 ----------
+function makeSpotScene(nDiff, hard, evidences) {
+  const cells = shuffle([...Array(16).keys()]);
+  const objCells = cells.slice(0, 12), freeCells = cells.slice(12);
+  const pool = shuffle(ITEMS);
+  const cellXY = c => ({ x: 38 + (c % 4) * 75 + rnd(20) - 10, y: 38 + Math.floor(c / 4) * 75 + rnd(20) - 10 });
+  const before = objCells.map((c, i) => ({ id: i, e: pool[i].e, n: pool[i].n, ...cellXY(c), s: 32 + rnd(10), f: '' }));
+  const after = before.map(o => ({ ...o }));
+  const diffs = [];
+  let fi = 0;
+  for (const ev of evidences) {
+    const p = cellXY(freeCells[fi++]);
+    after.push({ id: 100 + diffs.length, e: ev.e, n: ev.n, ...p, s: 30, f: '' });
+    diffs.push({ x: p.x, y: p.y, r: 30, label: ev.label, evidence: ev.kind });
+  }
+  const kinds = hard ? ['remove', 'swap', 'move', 'grow', 'tint', 'tint'] : ['remove', 'swap', 'move', 'grow'];
+  const targets = shuffle(after.slice(0, 12));
+  let ti = 0;
+  let spare = pool.slice(12);
+  while (diffs.length < nDiff && ti < targets.length) {
+    const o = targets[ti++];
+    const kind = pick(kinds);
+    if (kind === 'remove') {
+      o.gone = true;
+      diffs.push({ x: o.x, y: o.y, r: 30, label: `${o.n}이(가) 사라졌어요` });
+    } else if (kind === 'swap') {
+      const s = spare.shift();
+      diffs.push({ x: o.x, y: o.y, r: 30, label: `${o.n}이(가) ${s.n}(으)로 바뀌었어요` });
+      o.e = s.e; o.n = s.n;
+    } else if (kind === 'move') {
+      const ox = o.x, oy = o.y;
+      o.x = clamp(o.x + (rnd(2) ? 28 : -28), 20, 280); o.y = clamp(o.y + (rnd(2) ? 18 : -18), 20, 280);
+      diffs.push({ x: (ox + o.x) / 2, y: (oy + o.y) / 2, r: 42, label: `${o.n} 위치가 옮겨졌어요` });
+    } else if (kind === 'grow') {
+      o.s = Math.round(o.s * 1.45);
+      diffs.push({ x: o.x, y: o.y, r: 34, label: `${o.n}이(가) 커졌어요` });
+    } else {
+      o.f = 'hue-rotate(120deg) saturate(1.6)';
+      diffs.push({ x: o.x, y: o.y, r: 30, label: `${o.n} 색이 달라졌어요` });
+    }
+  }
+  return { before, after: after.filter(o => !o.gone), diffs: diffs.map((d, i) => ({ ...d, id: i, found: false })) };
+}
+
+export function makeRoom2(players, cs) {
+  const P = players.length;
+  const pairs = [];
+  for (let i = 0; i < P; i += 2) pairs.push(players.slice(i, i + 2).map(p => p.id));
+  const btn = { kind: 'button', e: cs.button.e, n: '단추', label: `바닥에 떨어진 ${cs.button.n} 단추` };
+  const trace = { kind: 'method', e: cs.method.e, n: '흔적', label: cs.method.trace };
+  const scenes = pairs.map((pair, i) => {
+    const afterHolder = players.find(p => p.id === pair[pair.length - 1]);
+    const nDiff = [5, 7, 9][afterHolder.diff - 1];
+    const evs = pairs.length === 1 ? [btn, trace] : (i === 0 ? [btn] : [trace]);
+    return { pair, ...makeSpotScene(nDiff, afterHolder.diff === 3, evs) };
+  });
+  // 옷 색 표는 단추를 찾은 짝이 아닌 사람에게 보인다
+  const colorViewers = pairs.length > 1 ? pairs[1] : players.map(p => p.id);
+  return { scenes, colorViewers, elimAnswer: cs.e2.slice().sort(), elimDone: false };
+}
+
+// ---------- 방 3: 정원 미로 ----------
+export function makeMaze(w, h) {
+  // 칸마다 열린 방향 비트: 1 위, 2 오른쪽, 4 아래, 8 왼쪽
+  const cells = new Array(w * h).fill(0);
+  const seen = new Array(w * h).fill(false);
+  const stack = [0]; seen[0] = true;
+  const D = [[0, -1, 1, 4], [1, 0, 2, 8], [0, 1, 4, 1], [-1, 0, 8, 2]];
+  while (stack.length) {
+    const c = stack[stack.length - 1];
+    const x = c % w, y = Math.floor(c / w);
+    const opts = shuffle(D).filter(([dx, dy]) => { const nx = x + dx, ny = y + dy; return nx >= 0 && ny >= 0 && nx < w && ny < h && !seen[ny * w + nx]; });
+    if (!opts.length) { stack.pop(); continue; }
+    const [dx, dy, b, ob] = opts[0];
+    const n = (y + dy) * w + (x + dx);
+    cells[c] |= b; cells[n] |= ob; seen[n] = true; stack.push(n);
+  }
+  return { w, h, cells, start: 0, goal: w * h - 1 };
+}
+
+export function makeRoom3(players, cs) {
+  const P = players.length;
+  const finds = [
+    { kind: 'footprint', label: `진흙 발자국: ${cs.footprint.e} ${cs.footprint.n}` },
+    { kind: 'flavor', label: '장미 덤불에 걸린 실밥 한 가닥' },
+    { kind: 'key', label: '정원 창고 열쇠 (창고 안에 시계탑 지도가 있어요)' },
+  ];
+  const segs = [0, 1, 2].map(k => {
+    const nav = players[k % P].id;
+    const drv = players[(k + 1) % P].id;
+    const d = players.find(p => p.id === drv).diff;
+    const size = [5, 6, 7][d - 1];
+    return { nav, drv, maze: makeMaze(size, size), pos: 0, fog: d === 3 ? 1 : 2, find: finds[k], done: false, viewers: [nav, drv] };
+  });
+  return { segs, seg: 0, elimAnswer: cs.e3.slice().sort(), elimDone: cs.e3.length === 0 };
+}
+
+// ---------- 방 4: 같은 그림 맞추기 + 알리바이 ----------
+export function makeRoom4(players, cs) {
+  const hands = players.map(p => [3, 4, 5][p.diff - 1]);
+  let total = hands.reduce((a, b) => a + b, 0);
+  if (total % 2) { const i = players.reduce((bi, p, j) => (p.diff > players[bi].diff ? j : bi), 0); hands[i]++; total++; }
+  const nPairs = total / 2;
+  const syms = shuffle(CARD_SYMBOLS).slice(0, nPairs);
+  const deck = shuffle(syms.flatMap((s, i) => [{ s, pair: i }, { s, pair: i }]));
+  let k = 0;
+  const cards = [];
+  players.forEach((p, i) => { for (let j = 0; j < hands[i]; j++) { cards.push({ id: cards.length, owner: p.id, ...deck[k++], done: false }); } });
+
+  const sus = cs.suspects;
+  const required = [];
+  for (const s of sus) {
+    if (s.id === cs.culprit) {
+      required.push(`11시 40분 ${s.claim.n}에는 아무도 없었어요. (${s.claim.proof})`);
+    } else {
+      required.push(`${s.role} ${s.name}은(는) 11시 40분에 ${s.truth.n}에서 ${s.truth.doing}. (${s.truth.proof})`);
+    }
+  }
+  const flavor = shuffle([
+    '박사는 11시 30분에 서재 문을 잠그고 잠자리에 들었어요.',
+    '11시 45분쯤 복도의 촛불이 갑자기 꺼졌어요.',
+    '자정 종이 울릴 때 저택 보안장치가 켜졌어요.',
+    '식료품 창고의 치즈가 조금 없어졌어요. 아마 고양이 짓이에요.',
+    '박사의 일기: "새벽 태엽은 내일 발표회에서 공개한다."',
+    '정원 창고 열쇠는 늘 현관 열쇠걸이에 걸려 있어요.',
+    '11시 50분에 누군가 계단을 급히 내려가는 소리가 났어요.',
+    '응접실 괘종시계는 5분 빠르게 맞춰져 있어요.',
+  ]);
+  const notes = [];
+  const req = shuffle(required);
+  if (req.length > nPairs) {
+    for (let i = 0; i < nPairs; i++) notes.push([]);
+    req.forEach((r, i) => notes[i % nPairs].push(r));
+  } else {
+    req.forEach(r => notes.push([r]));
+    while (notes.length < nPairs) notes.push([flavor[notes.length % flavor.length]]);
+  }
+  const noteByPair = shuffle(notes);
+  const claims = sus.map(s => ({ sid: s.id, txt: `${s.role} ${s.name}: "저는 11시 40분에 ${s.claim.n}에 있었어요."` }));
+  return { cards, noteByPair, claims, up: [], matched: {}, liarAnswer: cs.culprit, liarDone: false };
+}
+
+// ---------- 방 5: 시계탑 미니게임 ----------
+const PREF = { low: ['shadow', 'simon', 'pendulum', 'pipe'], high: ['simon', 'shadow', 'pendulum', 'pipe'], mid: ['pendulum', 'simon', 'pipe', 'shadow'], adult: ['pipe', 'pendulum', 'simon', 'shadow'] };
+
+export function splitChunks(word, k) {
+  const chars = [...word.replace(/\s/g, '')];
+  const out = [];
+  for (let i = 0; i < k; i++) {
+    const a = Math.round(i * chars.length / k), b = Math.round((i + 1) * chars.length / k);
+    out.push(chars.slice(a, b).join(''));
+  }
+  return out;
+}
+
+export function makePipe(n) {
+  // 왼쪽 가운데에서 오른쪽 가운데까지 이어지는 길을 만들고 조각을 돌려 놓는다
+  const start = Math.floor(n / 2);
+  let path = null;
+  for (let t = 0; t < 200 && !path; t++) {
+    const seen = new Set();
+    const p = [[0, start]];
+    seen.add(`0,${start}`);
+    let ok = false;
+    for (let s = 0; s < n * n * 2; s++) {
+      const [x, y] = p[p.length - 1];
+      if (x === n - 1 && y === start) { ok = true; break; }
+      const opts = shuffle([[1, 0], [0, 1], [0, -1], [1, 0]]).map(([dx, dy]) => [x + dx, y + dy]).filter(([a, b]) => a >= 0 && b >= 0 && a < n && b < n && !seen.has(`${a},${b}`));
+      if (!opts.length) break;
+      const nx = opts[0];
+      seen.add(`${nx[0]},${nx[1]}`); p.push(nx);
+    }
+    if (ok) path = p;
+  }
+  // 칸별 연결 비트 (1 위, 2 오른쪽, 4 아래, 8 왼쪽)
+  const grid = new Array(n * n).fill(0);
+  const bit = (a, b) => (b[0] > a[0] ? 2 : b[0] < a[0] ? 8 : b[1] > a[1] ? 4 : 1);
+  path.forEach((c, i) => {
+    let m = 0;
+    if (i === 0) m |= 8; else m |= bit(c, path[i - 1]);
+    if (i === path.length - 1) m |= 2; else m |= bit(c, path[i + 1]);
+    grid[c[1] * n + c[0]] = m;
+  });
+  for (let i = 0; i < grid.length; i++) if (!grid[i]) grid[i] = pick([5, 10, 3, 6, 12, 9]);
+  // 처음부터 이어져 있으면 다시 돌린다
+  let rot;
+  do rot = grid.map(() => rnd(4)); while (pipeConnected({ n, tiles: grid, start }, rot));
+  return { n, tiles: grid, rot, start };
+}
+
+function rotcw(m, r) { for (let i = 0; i < r; i++) m = ((m << 1) & 15) | (m >> 3); return m; }
+export function pipeConnected(p, rot) {
+  const n = p.n, mask = i => rotcw(p.tiles[i], rot[i]), start = p.start * n;
+  if (!(mask(start) & 8)) return false;
+  const seen = new Set([start]), q = [start];
+  const D = [[1, 0, -1, 4], [2, 1, 0, 8], [4, 0, 1, 1], [8, -1, 0, 2]];
+  while (q.length) {
+    const c = q.shift(), x = c % n, y = Math.floor(c / n), m = mask(c);
+    for (const [b, dx, dy, ob] of D) {
+      if (!(m & b)) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+      const ni = ny * n + nx;
+      if (!(mask(ni) & ob) || seen.has(ni)) continue;
+      seen.add(ni); q.push(ni);
+    }
+  }
+  const end = p.start * n + n - 1;
+  return seen.has(end) && !!(mask(end) & 2);
+}
+
+export function makeRoom5(players, cs) {
+  const games = ['shadow', 'simon', 'pendulum', 'pipe'];
+  const assign = {};
+  const free = new Set(games);
+  for (const p of players) {
+    const g = PREF[p.age].find(x => free.has(x));
+    if (g) { assign[g] = p.id; free.delete(g); }
+  }
+  let i = 0;
+  for (const g of free) { assign[g] = players[i % players.length].id; i++; }
+  const chunks = shuffle(splitChunks(cs.hide.n, 4));
+  const list = games.map((g, j) => {
+    const owner = assign[g];
+    const d = players.find(p => p.id === owner).diff;
+    const params = {
+      shadow: { rounds: 3, options: [3, 4, 6][d - 1] },
+      simon: { len: [4, 6, 8][d - 1] },
+      pendulum: { hits: 3, zone: [0.30, 0.20, 0.12][d - 1], speed: [1.0, 1.3, 1.7][d - 1] },
+      pipe: makePipe([3, 4, 5][d - 1]),
+    }[g];
+    return { game: g, owner, params, chunk: chunks[j], done: false };
+  });
+  return { games: list };
+}

@@ -1,0 +1,13 @@
+{
+  "name": "family-game",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node test/gen-test.mjs && node test/sim.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.175.0"
+  }
+}

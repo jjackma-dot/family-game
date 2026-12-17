@@ -1,0 +1,534 @@
+'use strict';
+// 태엽 저택의 비밀: 폰 화면. 정답은 서버에만 있고, 폰은 받은 화면 정보만 그린다.
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const AGES = [['low', '초등 저학년'], ['high', '초등 고학년'], ['mid', '중등'], ['adult', '성인']];
+const DIFFS = [[1, '쉬움'], [2, '보통'], [3, '어려움']];
+const REC_DIFF = { low: 1, high: 2, mid: 2, adult: 3 };
+const SHADOW_POOL = ['⌛', '☂️', '🔑', '🎩', '🧸', '🎻', '🧭', '🔭', '🪞', '🎲', '🍄', '🐌', '🦉', '🐈', '🌵', '🍎', '🫖', '✂️', '🪴', '🔔', '⚓', '💡', '🦋', '🐟', '🐢', '🦆', '🎺', '📷', '🧤', '🥕'];
+
+let V = null, ws = null, offset = 0, wantClose = false;
+let profile = JSON.parse(localStorage.getItem('fg_profile') || 'null') || { name: '', age: 'adult', diff: 3 };
+let ui = { notes: false, elim: new Set(), lastPhaseKey: '', sections: {} };
+
+// ---------- 연결 ----------
+function store(k, v) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+
+function connect(code) {
+  wantClose = false;
+  store('fg_code', code);
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?code=${code}`);
+  ws.onopen = () => {
+    const pid = localStorage.getItem('fg_pid_' + code);
+    ws.send(JSON.stringify({ t: 'join', pid, ...profile }));
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === 'joined') store('fg_pid_' + m.code, m.pid);
+    else if (m.t === 'state') { offset = m.now - Date.now(); V = m.v; render(); }
+    else if (m.t === 'toast') toast(m.msg, m.kind);
+    else if (m.t === 'bump') { toast('벽이에요!', 'bad'); }
+    else if (m.t === 'err') {
+      toast(m.msg, 'bad');
+      if (m.fatal) { wantClose = true; store('fg_code', null); ws.close(); V = null; render(); }
+    }
+  };
+  ws.onclose = () => {
+    if (wantClose) return;
+    setTimeout(() => { if (!wantClose) connect(code); }, 1500);
+  };
+}
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function toast(msg, kind = '') {
+  const d = document.createElement('div');
+  d.className = kind; d.textContent = msg;
+  $('#toast').appendChild(d);
+  setTimeout(() => d.remove(), 2900);
+  if (kind === 'bad' && navigator.vibrate) navigator.vibrate(120);
+  if (kind === 'good' && navigator.vibrate) navigator.vibrate([30, 40, 30]);
+}
+
+// ---------- 화면 조각 갱신 ----------
+function sections(list) {
+  const app = $('#app');
+  const ids = list.map(x => x[0]).join('|');
+  if (app.dataset.ids !== ids) {
+    app.innerHTML = list.map(([id]) => `<section id="s-${id}"></section>`).join('');
+    app.dataset.ids = ids;
+    ui.sections = {};
+  }
+  for (const [id, html] of list) {
+    if (ui.sections[id] !== html) {
+      $('#s-' + id).innerHTML = html;
+      ui.sections[id] = html;
+    }
+  }
+  mountWidgets();
+}
+
+function chrome(show) {
+  for (const id of ['#top', '#bottom', '#log']) $(id).classList.toggle('hidden', !show);
+}
+
+function render() {
+  if (!V) return renderHome();
+  const p = V.phase;
+  const inPlay = p === 'room' || p === 'final';
+  chrome(inPlay || p === 'result');
+  $('#bottom').querySelector('[data-act=hint]').classList.toggle('hidden', !inPlay);
+  $('#roomTitle').textContent = V.roomName ? `${V.roomIdx < 5 ? `방 ${V.roomIdx + 1}. ` : ''}${V.roomName}` : '';
+  const total = (V.results || []).reduce((a, r) => a + (r?.stars || 0), 0);
+  $('#starsBar').textContent = `⭐ ${total}`;
+  $('#noteCount').textContent = V.notes.length ? `(${V.notes.length})` : '';
+  $('#log').innerHTML = V.log.slice(-2).map(l => `<div>🤖 ${esc(l)}</div>`).join('');
+  renderDrawer();
+  if (p === 'lobby') return renderLobby();
+  if (p === 'intro') return renderIntro();
+  if (p === 'result') return renderResult();
+  if (p === 'end') return renderEnd();
+  const hint = V.hint ? [['hint', `<div class="card">💡 <b>힌트 ${V.hint.lv}</b> ${esc(V.hint.text)}</div>`]] : [];
+  if (p === 'final') return sections([...hint, ...renderFinal()]);
+  const r = [renderR1, renderR2, renderR3, renderR4, renderR5][V.roomIdx];
+  sections([...hint, ...r()]);
+}
+
+function renderDrawer() {
+  const d = $('#drawer');
+  d.classList.toggle('hidden', !ui.notes);
+  if (!ui.notes) return;
+  d.innerHTML = `<h2>📒 내 수첩</h2><p class="muted">내 폰에만 보이는 단서예요. 필요한 건 말로 알려 주세요.</p>
+    <ul>${V.notes.map(n => `<li>${esc(n)}</li>`).join('') || '<li class="muted">아직 단서가 없어요.</li>'}</ul>
+    ${V.suspects ? `<h3>용의자</h3>${V.suspects.map(s => `<div class="tag">${esc(s.role)} ${esc(s.name)}</div>`).join('')}` : ''}
+    <button class="main" data-act="notes">닫기</button>`;
+}
+
+// ---------- 처음 화면 ----------
+function renderHome() {
+  chrome(false);
+  const params = new URLSearchParams(location.search);
+  const pre = (params.get('code') || '').toUpperCase();
+  const saved = localStorage.getItem('fg_code');
+  sections([
+    ['home', `<h1>🕰️ 태엽 저택의 비밀</h1>
+      <p class="muted" style="text-align:center">폰 4대로 함께 푸는 가족 추리 탈출 게임</p>`],
+    ['prof', `<div class="card"><h3>내 정보</h3>
+      <input id="nameIn" maxlength="8" placeholder="별명 (예: 아빠, 하늘)" value="${esc(profile.name)}">
+      <h3>수준</h3><div class="row">${AGES.map(([k, n]) => `<button data-act="age" data-v="${k}" class="${profile.age === k ? 'sel' : ''}">${n}</button>`).join('')}</div>
+      <h3>난이도</h3><div class="row">${DIFFS.map(([k, n]) => `<button data-act="diff" data-v="${k}" class="${profile.diff === k ? 'sel' : ''}">${n}</button>`).join('')}</div>
+      <p class="muted">추천: 초등 저학년 쉬움, 고학년·중등 보통, 성인 어려움. 실수하면 내 난이도만큼 시간이 줄어요.</p></div>`],
+    ['go', `<button class="main" data-act="create">새 방 만들기</button>
+      <div class="card"><h3>방 코드로 들어가기</h3><div class="row"><input id="codeIn" maxlength="4" placeholder="ABCD" value="${esc(pre)}" style="text-transform:uppercase"><button data-act="joinCode">들어가기</button></div>
+      ${saved ? `<button style="width:100%;margin-top:8px" data-act="rejoin" data-code="${esc(saved)}">하던 방 ${esc(saved)}으로 돌아가기</button>` : ''}</div>`],
+    ['rec', `<div class="card" id="recBox"><h3>🏆 역대 기록</h3><p class="muted">불러오는 중…</p></div>`],
+  ]);
+  loadRecords();
+}
+
+let recLoaded = false;
+async function loadRecords() {
+  if (recLoaded) return; recLoaded = true;
+  try {
+    const list = await (await fetch('/api/records')).json();
+    const box = $('#recBox'); if (!box) return;
+    box.innerHTML = `<h3>🏆 역대 기록</h3>` + (list.length ? list.map((r, i) => `<div class="sus"><span>${i + 1}. ${esc(r.names.join(', '))}</span><span>⭐${r.stars} · ${Math.round(r.seconds / 60)}분</span></div>`).join('') : '<p class="muted">아직 기록이 없어요.</p>');
+  } catch { }
+}
+
+function saveProfile() {
+  const n = $('#nameIn'); if (n) profile.name = n.value.trim().slice(0, 8);
+  localStorage.setItem('fg_profile', JSON.stringify(profile));
+}
+
+// ---------- 대기실 ----------
+function renderLobby() {
+  const me = V.me, host = V.hostId === me.id;
+  const link = `${location.origin}/?code=${V.code}`;
+  sections([
+    ['lob', `<h2>대기실</h2><div class="card"><p class="muted">방 코드</p><div class="big">${esc(V.code)}</div>
+      <button style="width:100%" data-act="share" data-link="${esc(link)}">초대 링크 보내기</button></div>`],
+    ['pl', `<div class="card"><h3>탐정단 (${V.players.length}/4)</h3>${V.players.map(p => `<div class="sus"><span>${p.id === V.hostId ? '👑 ' : ''}${esc(p.name)}${p.id === me.id ? ' (나)' : ''}</span><span class="muted">${AGES.find(a => a[0] === p.age)[1]} · ${DIFFS[p.diff - 1][1]}${p.on ? '' : ' · 끊김'}</span></div>`).join('')}</div>`],
+    ['me', `<div class="card"><h3>내 난이도 바꾸기</h3><div class="row">${DIFFS.map(([k, n]) => `<button data-act="ldiff" data-v="${k}" class="${me.diff === k ? 'sel' : ''}">${n}</button>`).join('')}</div></div>`],
+    ['st', host ? `<button class="main" data-act="start">${V.players.length < 4 ? `${V.players.length}명으로 ` : ''}시작하기</button><p class="muted">4명이 모두 들어오면 시작해 주세요.</p>` : `<p class="muted" style="text-align:center">방장이 시작하기를 누르면 시작해요.</p>`],
+  ]);
+}
+
+// ---------- 도입 ----------
+function renderIntro() {
+  const me = V.me, readyN = V.players.filter(p => p.ready).length;
+  sections([
+    ['intro', `<h1>🕰️ 태엽 저택의 비밀</h1><div class="card"><p>${esc(V.story.intro)}</p></div>`],
+    ['sus', `<div class="card"><h3>용의자</h3>${V.suspects.map(s => `<div class="sus" style="display:block"><b>${esc(s.role)} ${esc(s.name)}</b><div class="muted">${esc(s.line)}</div></div>`).join('')}</div>`],
+    ['how', `<div class="card"><h3>규칙</h3><p>방마다 미니게임으로 단서를 모으고, 추리해서 문을 열어요. 단서는 찾은 사람 수첩에만 보이니 서로 말로 알려 주세요.</p><p>틀리면 시간이 줄고, 남은 시간이 많을수록 별을 더 받아요. 시간이 다 돼도 틱톡이 도와주니 끝까지 갈 수 있어요.</p></div>`],
+    ['rd', readyButton(readyN)],
+  ]);
+}
+
+function readyButton(readyN) {
+  const me = V.me, ready = V.players.find(p => p.id === me.id)?.ready;
+  return `<button class="main" data-act="ready" ${ready ? 'disabled' : ''}>${ready ? '다른 사람을 기다려요' : '준비됐어요'} (${readyN}/${V.players.filter(p => p.on).length})</button>
+    ${V.hostId === me.id ? `<button style="width:100%;margin-top:8px" data-act="force">기다리지 않고 진행 (방장)</button>` : ''}`;
+}
+
+// ---------- 방 결과 ----------
+function renderResult() {
+  const r = V.results[V.roomIdx] || { stars: 0, used: 0 };
+  const readyN = V.players.filter(p => p.ready).length;
+  sections([
+    ['res', `<h2>${esc(V.roomName)} 통과!</h2><div class="stars">${'⭐'.repeat(r.stars)}${'☆'.repeat(3 - r.stars)}</div>
+      <p class="muted" style="text-align:center">걸린 시간 ${Math.floor(r.used / 60)}분 ${r.used % 60}초</p>
+      <div class="card">${V.log.slice(-3).map(l => `<p>🤖 ${esc(l)}</p>`).join('')}</div>
+      <p class="muted">새로 얻은 단서는 📒 수첩에 있어요.</p>`],
+    ['rd', readyButton(readyN)],
+  ]);
+}
+
+// ---------- 방 1: 현관 홀 ----------
+function renderR1() {
+  const r = V.r;
+  const scene = `<svg class="scene" viewBox="0 0 360 480">${r.scene.map(i => `<text data-act="tap" data-id="${i.id}" x="${i.x}" y="${i.y}" font-size="${i.s}" text-anchor="middle" dominant-baseline="central" transform="rotate(${i.rot} ${i.x} ${i.y})" opacity="${i.f ? 0.22 : 1}">${i.e}</text>`).join('')}</svg>`;
+  return [
+    ['r1i', `<p class="muted">내 목록의 물건을 그림에서 찾아 누르세요. 다 찾으면 키 물건 뒤 숫자가 수첩에 생겨요.</p>`],
+    ['r1s', scene],
+    ['r1l', `<div class="card"><h3>내가 찾을 것</h3><div class="list">${r.list.map(i => `<span class="${i.pic ? 'pic' : ''} ${i.f ? 'done' : ''}">${esc(i.label)}</span>`).join('')}</div>
+      <p class="muted">키 물건: ${r.keys.map(k => `${k.e}${k.mine ? '(내 것)' : ''}`).join(' ')} · 전체 ${r.progress.found}/${r.progress.total}</p></div>`],
+    ['r1k', `<div class="card"><h3>🔒 현관 자물쇠 (네 자리)</h3><p class="muted">키 물건 숫자를 순서 단서대로 놓아요. 순서 단서는 수첩에 있어요.</p>
+      <div class="row"><input id="lockIn" inputmode="numeric" maxlength="4" placeholder="0000"><button data-act="lock">열기</button></div></div>`],
+  ];
+}
+
+// ---------- 방 2: 서재 ----------
+function spotSvg(objs, found, si) {
+  return `<svg class="scene" data-act="spot" data-si="${si}" viewBox="0 0 300 300">${objs.map(o => `<text x="${o.x}" y="${o.y}" font-size="${o.s}" text-anchor="middle" dominant-baseline="central" style="${o.f ? `filter:${o.f}` : ''}">${o.e}</text>`).join('')}
+    ${found.map(f => `<circle cx="${f.x}" cy="${f.y}" r="${f.r}" fill="none" stroke="#8fe3a4" stroke-width="4"/>`).join('')}</svg>`;
+}
+
+function elimCard(r) {
+  if (!r.elimNeed || r.elimDone) return r.elimDone ? `<div class="card good">✔ 용의자 제외 완료</div>` : '';
+  return `<div class="card"><h3>🕵️ 범인이 아닌 사람 ${r.elimNeed}명 고르기</h3>${V.suspects.map(s => `<div class="sus"><span>${esc(s.role)} ${esc(s.name)}</span><button data-act="elimT" data-sid="${s.id}" class="${ui.elim.has(s.id) ? 'sel' : ''}">${ui.elim.has(s.id) ? '제외' : '선택'}</button></div>`).join('')}
+    <button class="main" data-act="elim" ${ui.elim.size === r.elimNeed ? '' : 'disabled'}>이 사람들은 범인이 아니에요</button></div>`;
+}
+
+function renderR2() {
+  const r = V.r;
+  const modeText = r.mode === 'before' ? `📷 <b>사건 전 사진</b>이에요. ${esc(r.partner)}님은 사건 후 사진을 봐요.` : r.mode === 'after' ? `📷 <b>사건 후 사진</b>이에요. ${esc(r.partner)}님은 사건 전 사진을 봐요.` : '📷 위가 사건 전, 아래가 사건 후 사진이에요.';
+  const pics = [r.before && spotSvg(r.before, r.found, r.si), r.after && spotSvg(r.after, r.found, r.si)].filter(Boolean).join('<div style="height:8px"></div>');
+  return [
+    ['r2i', `<p>${modeText} 서로 말로 설명하며 달라진 곳을 찾아 누르세요.</p>`],
+    ['r2s', pics],
+    ['r2c', `<div class="card">${r.counts.map(c => `<div class="sus"><span>${esc(c.names.join(' · '))}</span><span>${c.found}/${c.total}</span></div>`).join('')}</div>`],
+    ['r2t', r.colorTable ? `<div class="card"><h3>👔 용의자 옷 색 (내 폰에만)</h3>${r.colorTable.map(x => `<div class="sus"><span>${esc(x.name)}</span><span>${esc(x.v)}</span></div>`).join('')}</div>` : ''],
+    ['r2e', elimCard(r)],
+  ];
+}
+
+// ---------- 방 3: 정원 미로 ----------
+function mazeSvg(r, full) {
+  const C = 40, W = r.w * C, H = r.h * C;
+  let s = `<svg class="maze" viewBox="-4 -4 ${W + 8} ${H + 8}">`;
+  for (let i = 0; i < r.w * r.h; i++) {
+    const x = (i % r.w) * C, y = Math.floor(i / r.w) * C;
+    const m = full ? r.cells[i] : r.local[i];
+    if (m === undefined) { s += `<rect x="${x}" y="${y}" width="${C}" height="${C}" fill="#0b0f0b"/>`; continue; }
+    s += `<rect x="${x}" y="${y}" width="${C}" height="${C}" fill="#2f4a2c"/>`;
+    const L = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#9bd27f" stroke-width="5" stroke-linecap="round"/>`;
+    if (!(m & 1)) s += L(x, y, x + C, y);
+    if (!(m & 2)) s += L(x + C, y, x + C, y + C);
+    if (!(m & 4)) s += L(x, y + C, x + C, y + C);
+    if (!(m & 8)) s += L(x, y, x, y + C);
+  }
+  const gx = (r.goal % r.w) * C + C / 2, gy = Math.floor(r.goal / r.w) * C + C / 2;
+  if (full || r.local[r.goal] !== undefined) s += `<text x="${gx}" y="${gy}" font-size="26" text-anchor="middle" dominant-baseline="central">🚪</text>`;
+  const px = (r.pos % r.w) * C + C / 2, py = Math.floor(r.pos / r.w) * C + C / 2;
+  s += `<text x="${px}" y="${py}" font-size="26" text-anchor="middle" dominant-baseline="central">🧒</text></svg>`;
+  return s;
+}
+
+function renderR3() {
+  const r = V.r;
+  const seg = r.segs[Math.min(r.seg, 2)];
+  let main;
+  if (r.seg >= 3) main = `<div class="card good">✔ 미로를 모두 빠져나왔어요!</div>`;
+  else if (r.role === 'nav') main = `<p>🗺️ <b>지도 담당</b>이에요. ${esc(seg.drv)}님에게 길을 말로 알려 주세요. 🧒에서 🚪까지!</p>${mazeSvg(r, true)}`;
+  else if (r.role === 'drv') main = `<p>🧒 <b>걷는 담당</b>이에요. 주변만 보여요. ${esc(seg.nav)}님 말을 듣고 움직이세요.</p>${mazeSvg(r, false)}${dpad()}`;
+  else if (r.role === 'solo') main = `<p>🧒 혼자 지도를 보고 걸어요.</p>${mazeSvg(r, true)}${dpad()}`;
+  else main = `<p>지금은 ${esc(seg.nav)}님이 지도를 보고 ${esc(seg.drv)}님이 걷고 있어요. 발자국 단서와 신발 표를 맞춰 보세요.</p>`;
+  return [
+    ['r3s', `<div class="card">${r.segs.map((x, i) => `<div class="sus"><span>구간 ${i + 1}: 🗺️ ${esc(x.nav)} → 🧒 ${esc(x.drv)}</span><span>${x.done ? '✔' : i === r.seg ? '진행 중' : ''}</span></div>`).join('')}</div>`],
+    ['r3m', main],
+    ['r3t', `<div class="card"><h3>👟 용의자 신발 바닥</h3>${r.shoeTable.map(x => `<div class="sus"><span>${esc(x.name)}</span><span>${esc(x.v)}</span></div>`).join('')}<p class="muted">첫 구간 출구에서 발자국이 나와요. 지도 담당과 걷는 담당 수첩에 적혀요.</p></div>`],
+    ['r3e', elimCard(r)],
+  ];
+}
+
+function dpad() {
+  return `<div class="dpad"><span></span><button data-act="move" data-dir="up">⬆️</button><span></span>
+    <button data-act="move" data-dir="left">⬅️</button><span></span><button data-act="move" data-dir="right">➡️</button>
+    <span></span><button data-act="move" data-dir="down">⬇️</button><span></span></div>`;
+}
+
+// ---------- 방 4: 부엌 ----------
+function renderR4() {
+  const r = V.r;
+  return [
+    ['r4i', `<p>카드 뒤 그림은 내 폰에만 보여요. 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요. 짝을 맞추면 쪽지가 수첩에 생겨요.</p>`],
+    ['r4c', `<div class="card"><h3>내 카드</h3><div class="cards">${r.cards.map(c => `<button data-act="flip" data-id="${c.id}" class="${c.done ? 'done' : c.s ? 'face' : ''}">${c.s || '❔'}</button>`).join('')}</div>
+      <p class="muted">짝 ${r.pairs.done}/${r.pairs.total}${r.upBy.length ? ` · 지금 뒤집은 사람: ${esc(r.upBy.join(', '))}` : ''}</p></div>`],
+    ['r4q', `<div class="card"><h3>🗣️ 용의자들의 말</h3>${r.claims.map(c => `<p>${esc(c)}</p>`).join('')}</div>`],
+    ['r4l', r.liarDone ? `<div class="card good">✔ 거짓말쟁이를 찾았어요</div>` : `<div class="card"><h3>🤥 거짓말한 사람은?</h3><p class="muted">쪽지와 맞지 않는 말을 한 사람을 고르세요.</p><div class="row">${V.suspects.map(s => `<button data-act="liar" data-sid="${s.id}">${esc(s.name)}</button>`).join('')}</div></div>`],
+  ];
+}
+
+// ---------- 방 5: 시계탑 ----------
+const GAME_NAME = { shadow: '그림자 맞추기', simon: '톱니 불빛 순서', pendulum: '진자 멈추기', pipe: '톱니 길 잇기' };
+function renderR5() {
+  const r = V.r;
+  const list = [['r5i', `<p>톱니 네 개를 모두 맞추면 시계가 움직여요. 성공하면 글자 조각이 내 수첩에 생겨요.</p>
+    <div class="card">${r.games.map(g => `<div class="sus"><span>⚙️ ${GAME_NAME[g.game]} · ${esc(g.owner)}</span><span>${g.done ? '✔' : '…'}</span></div>`).join('')}</div>`]];
+  for (const g of r.games.filter(g => g.mine)) {
+    list.push(['g-' + g.game, g.done ? `<div class="card good">✔ ${GAME_NAME[g.game]} 완료! 조각은 수첩에 있어요.</div>` : `<div class="card"><h3>⚙️ ${GAME_NAME[g.game]}</h3><div class="gw" data-game="${g.game}" data-params='${esc(JSON.stringify(g.params))}'></div></div>`]);
+  }
+  return list;
+}
+
+function mountWidgets() {
+  document.querySelectorAll('.gw:not([data-m])').forEach(el => {
+    el.dataset.m = '1';
+    const p = JSON.parse(el.dataset.params);
+    ({ shadow: wShadow, simon: wSimon, pendulum: wPendulum, pipe: wPipe })[el.dataset.game](el, p);
+  });
+}
+const mg = (game, ok) => send({ t: 'mg', game, ok });
+
+function wShadow(el, p) {
+  let round = 0;
+  const next = () => {
+    if (round >= p.rounds) return mg('shadow', true);
+    const opts = shuffleA(SHADOW_POOL).slice(0, p.options);
+    const target = opts[Math.floor(Math.random() * opts.length)];
+    el.innerHTML = `<p>이 물건의 그림자를 고르세요 (${round + 1}/${p.rounds})</p><div style="font-size:54px;text-align:center">${target}</div>
+      <div class="shadow-opts">${opts.map(o => `<button data-o="${o}"><span>${o}</span></button>`).join('')}</div>`;
+    el.querySelectorAll('button').forEach(b => b.onclick = () => {
+      if (b.dataset.o === target) { round++; next(); } else { mg('shadow', false); b.disabled = true; }
+    });
+  };
+  next();
+}
+
+function wSimon(el, p) {
+  const seq = Array.from({ length: p.len }, () => Math.floor(Math.random() * 4));
+  const icons = ['🔴', '🔵', '🟢', '🟡'];
+  let input = [], busy = false;
+  el.innerHTML = `<p>불빛 순서를 잘 보고 똑같이 누르세요. (${p.len}개)</p><div class="gears">${icons.map((c, i) => `<button data-i="${i}">${c}</button>`).join('')}</div><button class="main" data-play>순서 보기</button><p class="muted" data-st></p>`;
+  const btns = [...el.querySelectorAll('.gears button')];
+  const st = el.querySelector('[data-st]');
+  const play = async () => {
+    busy = true; input = []; st.textContent = '보는 중…';
+    for (const i of seq) { await sleep(250); btns[i].classList.add('lit'); await sleep(520); btns[i].classList.remove('lit'); }
+    busy = false; st.textContent = '이제 누르세요!';
+  };
+  el.querySelector('[data-play]').onclick = () => { if (!busy) play(); };
+  btns.forEach(b => b.onclick = async () => {
+    if (busy) return;
+    const i = +b.dataset.i;
+    b.classList.add('lit'); setTimeout(() => b.classList.remove('lit'), 180);
+    input.push(i);
+    if (seq[input.length - 1] !== i) { mg('simon', false); st.textContent = '틀렸어요. 다시 보기를 누르세요.'; input = []; return; }
+    st.textContent = `${input.length}/${seq.length}`;
+    if (input.length === seq.length) mg('simon', true);
+  });
+}
+
+function wPendulum(el, p) {
+  let hits = 0, t0 = performance.now(), zone = newZone(), raf;
+  function newZone() { const c = 0.2 + Math.random() * 0.6; return [c - p.zone / 2, c + p.zone / 2]; }
+  el.innerHTML = `<p>움직이는 바늘이 노란 칸 안에 있을 때 멈추세요. (${p.hits}번)</p><div class="pend"><div class="zone"></div><div class="needle"></div></div><button class="main" data-stop>멈춤!</button><p class="muted" data-st>0/${p.hits}</p>`;
+  const zEl = el.querySelector('.zone'), nEl = el.querySelector('.needle'), st = el.querySelector('[data-st]');
+  const drawZone = () => { zEl.style.left = zone[0] * 100 + '%'; zEl.style.width = (zone[1] - zone[0]) * 100 + '%'; };
+  drawZone();
+  let pos = 0;
+  const loop = (now) => {
+    if (!document.body.contains(el)) return cancelAnimationFrame(raf);
+    pos = (Math.sin((now - t0) / 1000 * 2.2 * p.speed) + 1) / 2;
+    nEl.style.left = `calc(${pos * 100}% - 3px)`;
+    raf = requestAnimationFrame(loop);
+  };
+  raf = requestAnimationFrame(loop);
+  el.querySelector('[data-stop]').onclick = () => {
+    if (pos >= zone[0] && pos <= zone[1]) { hits++; st.textContent = `${hits}/${p.hits}`; zone = newZone(); drawZone(); if (hits >= p.hits) { cancelAnimationFrame(raf); mg('pendulum', true); } }
+    else { mg('pendulum', false); st.textContent = `빗나갔어요. ${hits}/${p.hits}`; }
+  };
+}
+
+function rotcw(m, r) { for (let i = 0; i < r; i++) m = ((m << 1) & 15) | (m >> 3); return m; }
+function wPipe(el, p) {
+  const n = p.n, rot = p.rot.slice();
+  const mask = (i) => rotcw(p.tiles[i], rot[i]);
+  const connected = () => {
+    const start = p.start * n;
+    const seen = new Set();
+    if (!(mask(start) & 8)) return { ok: false, seen };
+    const q = [start]; seen.add(start);
+    const D = [[1, 0, -1, 4], [2, 1, 0, 8], [4, 0, 1, 1], [8, -1, 0, 2]];
+    while (q.length) {
+      const c = q.shift(), x = c % n, y = Math.floor(c / n), m = mask(c);
+      for (const [b, dx, dy, ob] of D) {
+        if (!(m & b)) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+        const ni = ny * n + nx;
+        if (!(mask(ni) & ob) || seen.has(ni)) continue;
+        seen.add(ni); q.push(ni);
+      }
+    }
+    const end = p.start * n + n - 1;
+    return { ok: seen.has(end) && !!(mask(end) & 2), seen };
+  };
+  const tileSvg = (m) => {
+    const L = (x2, y2) => `<line x1="20" y1="20" x2="${x2}" y2="${y2}" stroke="#f2c46d" stroke-width="7" stroke-linecap="round"/>`;
+    return `<svg viewBox="0 0 40 40" width="100%" height="100%">${m & 1 ? L(20, 0) : ''}${m & 2 ? L(40, 20) : ''}${m & 4 ? L(20, 40) : ''}${m & 8 ? L(0, 20) : ''}<circle cx="20" cy="20" r="5" fill="#f2c46d"/></svg>`;
+  };
+  let done = false;
+  const draw = () => {
+    const c = connected();
+    el.innerHTML = `<p>조각을 눌러 돌려서 왼쪽 ▶ 에서 오른쪽 ▶ 까지 길을 이으세요.</p>
+      <div style="display:flex;align-items:center;gap:4px"><span style="padding-top:${(p.start + 0.5) / n * 100}%">▶</span>
+      <div class="pipe" style="grid-template-columns:repeat(${n},1fr);flex:1">${rot.map((_, i) => `<button data-i="${i}" class="${c.seen.has(i) ? 'on' : ''}">${tileSvg(mask(i))}</button>`).join('')}</div><span>▶</span></div>`;
+    el.querySelectorAll('button').forEach(b => b.onclick = () => { if (done) return; const i = +b.dataset.i; rot[i] = (rot[i] + 1) % 4; draw(); });
+    if (c.ok && !done) { done = true; mg('pipe', true); }
+  };
+  draw();
+}
+
+// ---------- 마지막 고발 ----------
+function renderFinal() {
+  const r = V.r, me = V.me;
+  const sus = V.suspects;
+  const mine = r.mine || {};
+  const sel = (name, opts, cur) => `<select data-pick="${name}"><option value="">고르세요</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  return [
+    ['fi', `<p>용의자에게 질문하고, 범인·숨긴 곳·방법을 모두 같게 골라야 고발할 수 있어요.</p>`],
+    ['fa', `<div class="card"><h3>🗣️ 심문</h3>
+      <select id="askWho">${sus.map(s => `<option value="${s.id}">${esc(s.role)} ${esc(s.name)}</option>`).join('')}</select>
+      <div class="row" style="margin-top:8px">${Object.entries(r.ask.presets).map(([k, q]) => `<button data-act="askp" data-k="${k}" style="font-size:14px">${esc(q)}</button>`).join('')}</div>
+      ${V.aiOn ? `<div class="row" style="margin-top:8px"><input id="askQ" maxlength="100" placeholder="직접 질문하기"><button data-act="askf" style="flex:0 0 auto">묻기</button></div>` : ''}</div>`],
+    ['fq', `<div class="card"><p class="muted">남은 질문 ${r.ask.left}개${r.ask.busy ? ' · 대답 기다리는 중…' : ''}</p>${r.ask.qa.map(x => `<div class="qa"><b>${esc(x.by)} → ${esc(x.who)}:</b> ${esc(x.q)}<br>💬 ${esc(x.a)}</div>`).join('') || '<p class="muted">아직 질문이 없어요.</p>'}</div>`],
+    ['fp', `<div class="card"><h3>⚖️ 내 고발</h3>
+      <p class="muted">범인</p>${sel('culprit', sus.map(s => [s.id, `${s.role} ${s.name}`]), mine.culprit)}
+      <p class="muted">숨긴 곳</p>${sel('place', r.places.map(x => [x, x]), mine.place)}
+      <p class="muted">방법</p>${sel('method', r.methods.map(x => [x, x]), mine.method)}</div>`],
+    ['fall', `<div class="card"><h3>모두의 의견</h3>${r.picks.map(p => {
+      const pk = p.pick || {};
+      const cn = sus.find(s => s.id === pk.culprit);
+      return `<div class="sus" style="display:block"><b>${esc(p.name)}</b> <span class="muted">${cn ? esc(cn.name) : '?'} · ${esc(pk.place || '?')} · ${esc(pk.method || '?')}</span></div>`;
+    }).join('')}${r.feedback ? `<p class="bad">${esc(r.feedback)}</p>` : ''}</div>`],
+    ['fx', `<div class="card"><input id="reason" maxlength="120" placeholder="근거 한 문장 (보너스 별)"><button class="main" data-act="accuse">고발하기!</button></div>`],
+  ];
+}
+
+// ---------- 끝 ----------
+function renderEnd() {
+  const e = V.end, r = V.r;
+  const names = ['현관 홀', '서재', '정원 미로', '부엌', '시계탑', '마지막 고발 보너스'];
+  sections([
+    ['end', `<h1>${e.success ? '🎉 사건 해결!' : '🕰️ 사건 종료'}</h1><div class="stars">⭐ ${e.total} / 18</div>
+      <h2 style="text-align:center">${esc(e.title)}</h2><p class="muted" style="text-align:center">총 ${Math.floor(e.seconds / 60)}분 ${e.seconds % 60}초</p>
+      <div class="card"><p>🤖 ${esc(e.ending)}</p></div>
+      <div class="card"><h3>정답</h3><p>범인: ${esc(r.answer.culprit)}<br>숨긴 곳: ${esc(r.answer.place)}<br>방법: ${esc(r.answer.method)}</p></div>
+      <div class="card">${names.map((n, i) => `<div class="sus"><span>${n}</span><span>${'⭐'.repeat(V.results[i]?.stars || 0) || '-'}</span></div>`).join('')}
+      <p class="muted">보너스: 한 번에 맞힘 ${r.bonus.firstTry ? '✔' : '✘'} · 근거 ${r.bonus.reasonOk ? '✔' : '✘'} · 시간 안에 고발</p></div>
+      <button class="main" data-act="newgame">새 게임</button>`],
+  ]);
+}
+
+// ---------- 입력 ----------
+document.addEventListener('click', async (e) => {
+  requestWake();
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const a = el.dataset.act;
+  if (a === 'age') { saveProfile(); profile.age = el.dataset.v; profile.diff = REC_DIFF[profile.age]; saveProfile(); ui.sections = {}; return renderHome(); }
+  if (a === 'diff') { saveProfile(); profile.diff = +el.dataset.v; saveProfile(); ui.sections = {}; return renderHome(); }
+  if (a === 'create' || a === 'joinCode' || a === 'rejoin') {
+    saveProfile();
+    if (!profile.name) return toast('별명을 적어 주세요.', 'bad');
+    let code;
+    if (a === 'create') code = (await (await fetch('/api/new')).json()).code;
+    else if (a === 'rejoin') code = el.dataset.code;
+    else code = ($('#codeIn').value || '').trim().toUpperCase();
+    if (!/^[A-Z]{4}$/.test(code)) return toast('방 코드 네 글자를 확인해 주세요.', 'bad');
+    history.replaceState(null, '', '/?code=' + code);
+    return connect(code);
+  }
+  if (a === 'share') {
+    const link = el.dataset.link;
+    if (navigator.share) navigator.share({ title: '태엽 저택의 비밀', text: `방 코드 ${V.code}`, url: link }).catch(() => { });
+    else { navigator.clipboard?.writeText(link); toast('링크를 복사했어요.'); }
+    return;
+  }
+  if (a === 'ldiff') { profile.diff = +el.dataset.v; saveProfile(); return send({ t: 'update', diff: profile.diff }); }
+  if (a === 'start') return send({ t: 'start' });
+  if (a === 'ready') return send({ t: 'ready' });
+  if (a === 'force') return send({ t: 'force' });
+  if (a === 'notes') { ui.notes = !ui.notes; return renderDrawer(); }
+  if (a === 'hint') {
+    if (!V) return;
+    if (V.hintLv >= 3) return toast('이 방의 힌트는 모두 받았어요.');
+    if (confirm(`힌트 ${V.hintLv + 1}단계를 받으면 ${V.hintCost}초가 줄어요. 받을까요?`)) send({ t: 'hint' });
+    return;
+  }
+  if (a === 'tap') return send({ t: 'tap', id: +el.dataset.id });
+  if (a === 'lock') { const v = $('#lockIn').value; if (v.length === 4) send({ t: 'lock', code: v }); return; }
+  if (a === 'spot') {
+    const rect = el.getBoundingClientRect();
+    return send({ t: 'spot', si: +el.dataset.si, x: (e.clientX - rect.left) * 300 / rect.width, y: (e.clientY - rect.top) * 300 / rect.height });
+  }
+  if (a === 'elimT') { const id = +el.dataset.sid; ui.elim.has(id) ? ui.elim.delete(id) : ui.elim.add(id); return render(); }
+  if (a === 'elim') { send({ t: 'elim', ids: [...ui.elim] }); ui.elim.clear(); return render(); }
+  if (a === 'move') return send({ t: 'move', dir: el.dataset.dir });
+  if (a === 'flip') return send({ t: 'flip', id: +el.dataset.id });
+  if (a === 'liar') { if (confirm('이 사람이 거짓말을 했다고 고를까요?')) send({ t: 'liar', sid: +el.dataset.sid }); return; }
+  if (a === 'askp') return send({ t: 'ask', sid: +$('#askWho').value, preset: el.dataset.k });
+  if (a === 'askf') { const q = $('#askQ').value.trim(); if (!q) return; $('#askQ').value = ''; return send({ t: 'ask', sid: +$('#askWho').value, q }); }
+  if (a === 'accuse') return send({ t: 'accuse', reason: $('#reason').value });
+  if (a === 'newgame') { wantClose = true; store('fg_code', null); ws?.close(); V = null; ui = { notes: false, elim: new Set(), sections: {} }; recLoaded = false; history.replaceState(null, '', '/'); return render(); }
+});
+
+document.addEventListener('change', (e) => {
+  const s = e.target.closest('[data-pick]');
+  if (!s || !V?.r) return;
+  const mine = { ...(V.r.mine || {}) };
+  const k = s.dataset.pick;
+  mine[k] = k === 'culprit' ? (s.value === '' ? null : +s.value) : (s.value || null);
+  send({ t: 'pick', culprit: mine.culprit ?? null, place: mine.place ?? null, method: mine.method ?? null });
+});
+
+let wake = null;
+async function requestWake() { try { if (!wake && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => wake = null); } } catch { } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake = null; requestWake(); } });
+
+// ---------- 타이머 ----------
+setInterval(() => {
+  const t = V?.timer, el = $('#timer');
+  if (!t) { el.textContent = ''; el.className = ''; return; }
+  if (t.overtime) { el.textContent = '연장전'; el.className = 'ot'; return; }
+  const left = Math.max(0, t.endsAt - (Date.now() + offset));
+  const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
+  el.textContent = `${m}:${String(s).padStart(2, '0')}`;
+  el.className = left < 60000 ? 'low' : '';
+}, 250);
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function shuffleA(a) { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; }
+
+// 시작
+(function boot() {
+  const params = new URLSearchParams(location.search);
+  const code = (params.get('code') || '').toUpperCase();
+  const saved = localStorage.getItem('fg_code');
+  if (code && saved === code && localStorage.getItem('fg_pid_' + code)) connect(code);
+  render();
+})();
