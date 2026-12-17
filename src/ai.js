@@ -31,7 +31,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
         note({ model: m, http: res.status, status: st, msg });
         if (diag) diag.reason = `http_${res.status}`;
         if (res.status === 404) dead.add(m);
-        if (res.status === 404 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
+        if (res.status === 404 || res.status === 429 || res.status >= 500 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
         return null;
       }
       const data = await res.json();
