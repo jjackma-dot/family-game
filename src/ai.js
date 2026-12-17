@@ -1,7 +1,46 @@
 // Gemini 호출. 키는 Worker 비밀값 GEMINI_API_KEY에만 있다. 실패하면 null을 돌려주고 게임은 내장 문장으로 계속된다.
-// 2.5-flash-lite는 새 사용자에게 막혀(404) 최신 별칭을 먼저 쓴다. 404가 난 모델은 이 서버가 켜져 있는 동안 건너뛴다.
-const MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
-const dead = new Set();
+// 쓸 모델은 Google 목록(ListModels)에서 그때그때 고른다. 목록을 못 받으면 아래 예비 목록을 쓴다.
+const FALLBACK = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+const dead = new Set(); // 404가 난 모델은 이 서버가 켜져 있는 동안 건너뛴다
+let listCache = { at: 0, models: null };
+
+// generateContent를 지원하는 flash 계열을 가볍고 안정된 순서로 고른다
+export function rankModels(names) {
+  const skip = /(image|tts|audio|live|embed|vision|thinking|exp|8b|native|robotics|computer|search|learnlm|gemma)/;
+  const ver = n => { const m = n.match(/gemini-(\d+(?:\.\d+)?)/); return m ? +m[1] : 0; };
+  return names.filter(n => /^gemini-/.test(n) && /flash/.test(n) && !skip.test(n))
+    .map(n => ({ n, lite: /lite/.test(n) ? 0 : 1, pre: /preview/.test(n) ? 1 : 0, alias: /latest/.test(n) ? 1 : 0, v: ver(n) }))
+    .sort((a, b) => a.pre - b.pre || a.lite - b.lite || a.alias - b.alias || b.v - a.v || a.n.localeCompare(b.n))
+    .map(x => x.n);
+}
+
+export async function listModels(env, diag = null) {
+  if (listCache.models && Date.now() - listCache.at < 60 * 60000) return listCache.models;
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', {
+      headers: { 'x-goog-api-key': env.GEMINI_API_KEY }, signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) { if (diag) diag.list = `http_${res.status}`; return null; }
+    const d = await res.json();
+    const names = (d.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => String(m.name).replace(/^models\//, ''));
+    const ranked = rankModels(names);
+    if (!ranked.length) { if (diag) diag.list = 'empty'; return null; }
+    listCache = { at: Date.now(), models: ranked };
+    if (diag) diag.list = 'ok';
+    return ranked;
+  } catch (e) { if (diag) diag.list = e?.name === 'TimeoutError' ? 'timeout' : 'network'; return null; }
+}
+
+// 여러 모델을 시도한 결과를 사람이 알아들을 이유 하나로 줄인다
+function sumReason(tried) {
+  const h = tried.map(t => t.http);
+  if (h.some(x => x === 400 || x === 401 || x === 403) && tried.some(t => /API key|API_KEY|PERMISSION|UNAUTHENTICATED/i.test(t.status + ' ' + t.msg))) return 'bad_key';
+  if (h.includes(429)) return 'quota';
+  if (h.some(x => x >= 500) || tried.some(t => t.status === 'TIMEOUT')) return 'busy';
+  if (tried.some(t => t.status === 'NETWORK')) return 'network';
+  if (tried.length && h.every(x => x === 404)) return 'not_found';
+  return tried.length ? 'unknown' : 'no_model';
+}
 
 // diag 객체를 넘기면 실패 원인을 적어 준다 (키 값은 절대 적지 않는다)
 const clean = (t) => String(t || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[key]').slice(0, 160);
@@ -9,8 +48,10 @@ const clean = (t) => String(t || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[key]')
 export async function gemini(env, prompt, { json = false, maxTokens = 400, temperature = 0.8, timeoutMs = 12000, diag = null } = {}) {
   const note = (x) => { if (diag) (diag.tried ||= []).push(x); };
   if (!env.GEMINI_API_KEY) { if (diag) diag.reason = 'no_key'; return null; }
-  const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...MODELS] : MODELS;
   const deadline = Date.now() + timeoutMs;
+  const listed = (await listModels(env, diag)) || [];
+  const models = [...new Set([...(env.GEMINI_MODEL ? [env.GEMINI_MODEL] : []), ...listed.slice(0, 5), ...FALLBACK])];
+  if (diag) diag.models = models.filter(m => !dead.has(m)).slice(0, 6);
   for (const m of models) {
     if (dead.has(m)) continue;
     const left = deadline - Date.now();
@@ -36,11 +77,11 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
         if (diag) diag.reason = `http_${res.status}`;
         if (res.status === 404) dead.add(m);
         if (res.status === 404 || res.status === 429 || res.status >= 500 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
-        return null;
+        if (diag) diag.reason = sumReason(diag.tried || []); return null;
       }
       const data = await res.json();
       const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-      if (!text) { note({ model: m, http: 200, status: 'EMPTY', msg: clean(data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason) }); if (diag) diag.reason = 'empty'; return null; }
+      if (!text) { note({ model: m, http: 200, status: 'EMPTY', msg: clean(data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason) }); continue; }
       if (diag) diag.model = m;
       if (!json) return text.trim();
       try { return JSON.parse(text); } catch { return null; }
@@ -51,6 +92,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
       continue;
     }
   }
+  if (diag) diag.reason = sumReason(diag.tried || []);
   return null;
 }
 

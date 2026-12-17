@@ -27,6 +27,37 @@ async function game(profiles, opts = {}) {
     if (room.viewFor(pidOf(socks[0])).players[1].net !== 'weak') throw new Error('net weak');
     if (!socks[0].msgs.some(m => m.t === 'pong')) throw new Error('no pong');
   }
+  // 화면을 내렸다 돌아오기: 소켓이 끊겨도 자리는 그대로, 같은 pid로 다시 들어오면 같은 사람
+  const rejoin = async (idx) => {
+    const old = socks[idx], pid = pidOf(old);
+    room.onClose(old);
+    if (!S.players.some(p => p.id === pid)) throw new Error('seat lost on close in ' + S.phase);
+    const nw = { i: idx, msgs: [], send(x) { this.msgs.push(JSON.parse(x)); } };
+    room.sockets.set(nw, null);
+    await room.onMessage(nw, JSON.stringify({ t: 'join', pid }));
+    if (pidOf(nw) !== pid) throw new Error('rejoin got new pid');
+    const st = nw.msgs.find(m => m.t === 'state');
+    if (!st || st.v.phase !== S.phase) throw new Error('no state after rejoin');
+    if (nw.msgs.some(m => m.t === 'err')) throw new Error('err on rejoin');
+    socks[idx] = nw;
+  };
+  if (socks.length > 1) {
+    await rejoin(1);
+    // 오래 안 돌아온 사람만 대기실에서 빠진다
+    const pid1 = pidOf(socks[1]);
+    room.onClose(socks[1]);
+    room.tick();
+    if (!S.players.some(p => p.id === pid1)) throw new Error('pruned too early');
+    S.players.find(p => p.id === pid1).goneAt = Date.now() - 11 * 60000;
+    room.tick();
+    if (S.players.some(p => p.id === pid1)) throw new Error('not pruned after grace');
+    // 다시 들어오면 새 자리
+    const nw = { i: 1, msgs: [], send(x) { this.msgs.push(JSON.parse(x)); } };
+    room.sockets.set(nw, null);
+    await room.onMessage(nw, JSON.stringify({ t: 'join', pid: pid1, ...profiles[1] }));
+    if (!pidOf(nw) || nw.msgs.some(m => m.t === 'err')) throw new Error('rejoin after prune');
+    socks[1] = nw;
+  }
   await send(socks[0], { t: 'start' });
   if (S.phase !== 'intro') throw new Error('no intro');
   views();
@@ -46,6 +77,9 @@ async function game(profiles, opts = {}) {
     for (let k = 1; k <= 3; k++) { S.timer.otStart = Date.now() - k * 60000 - 10; room.tick(); }
     if (S.phase !== 'result') throw new Error('autoSolve r1 failed');
   } else {
+    // 방 안에서 끊겼다 돌아오기
+    await rejoin(0);
+    if (S.phase !== 'room' || S.roomIdx !== 0) throw new Error('kicked from room');
     const r = S.rooms.r1;
     // 다른 사람 물건 누르기 = 헛손질
     const other = r.scene.find(x => x.owner && x.owner !== pidOf(socks[0]));

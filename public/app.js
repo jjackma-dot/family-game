@@ -32,6 +32,7 @@ function connect(code) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?code=${code}`);
   ws.onopen = () => {
+    retryN = 0;
     net.up = true; net.lastPong = Date.now(); renderNet();
     const pid = localStorage.getItem('fg_pid_' + code);
     ws.send(JSON.stringify({ t: 'join', pid, ...profile }));
@@ -51,9 +52,35 @@ function connect(code) {
   ws.onclose = () => {
     net.up = false; renderNet();
     if (wantClose) return;
-    setTimeout(() => { if (!wantClose) connect(code); }, 1500);
+    // 끊기면 점점 간격을 늘려 다시 붙는다 (1초 → 최대 10초)
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { if (!wantClose) connect(code); }, Math.min(10000, 1000 * 2 ** retryN++));
   };
 }
+
+// 화면을 내렸다 돌아오거나 인터넷이 돌아오면 바로 다시 붙는다
+let retryTimer = null, retryN = 0, checkTimer = null;
+function resume() {
+  const code = localStorage.getItem('fg_code');
+  if (wantClose || !code || !localStorage.getItem('fg_pid_' + code)) return;
+  const fresh = () => {
+    clearTimeout(retryTimer); retryN = 0;
+    if (ws) { ws.onclose = null; ws.onmessage = null; try { ws.close(); } catch { } }
+    net.up = false; renderNet();
+    connect(code);
+  };
+  if (!ws || ws.readyState >= 2) return fresh();
+  if (ws.readyState === 0) { clearTimeout(checkTimer); checkTimer = setTimeout(() => { if (ws && ws.readyState === 0) fresh(); }, 5000); return; }
+  // 열려 있다고 나와도 실제로는 죽은 연결일 수 있어 3초 안에 답이 오는지 본다
+  const sentAt = Date.now();
+  try { ws.send(JSON.stringify({ t: 'ping', c: sentAt, rtt: net.rtt })); } catch { return fresh(); }
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => { if (net.lastPong < sentAt) fresh(); }, 3000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resume(); });
+window.addEventListener('focus', resume);
+window.addEventListener('online', resume);
+window.addEventListener('pageshow', resume);
 
 setInterval(() => {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'ping', c: Date.now(), rtt: net.rtt }));
@@ -246,12 +273,20 @@ async function runCheck() {
 
 function aiWhy(a) {
   const r = a.reason || '';
-  if (r === 'no_key') return '서버에 API 키가 없음';
-  if (r === 'http_400' || r === 'http_401' || r === 'http_403') return `키가 거부됨(${r.slice(5)})`;
-  if (r === 'http_429') return '오늘 무료 사용량 초과(429)';
-  if (r === 'http_404') return '모델을 찾지 못함(404)';
-  if (r === 'timeout') return '응답 시간 초과';
-  if (r.startsWith('http_5')) return `Google 서버 오류(${r.slice(5)})`;
+  const T = {
+    no_key: '서버에 API 키가 없어요',
+    bad_key: 'Google이 API 키를 받지 않아요',
+    quota: '오늘 무료 사용량을 다 썼어요',
+    busy: 'Google AI가 지금 붐벼요. 잠시 뒤 저절로 다시 써요',
+    not_found: '쓸 수 있는 모델을 찾지 못했어요',
+    no_model: '쓸 수 있는 모델을 찾지 못했어요',
+    network: 'Google AI에 연결하지 못했어요',
+    timeout: 'Google AI가 늦게 답해요',
+  };
+  if (T[r]) return T[r];
+  if (r === 'http_429') return T.quota;
+  if (r === 'http_404') return T.not_found;
+  if (r.startsWith('http_5')) return T.busy;
   return `응답 없음(${r || '원인 모름'})`;
 }
 
@@ -709,7 +744,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'askp') return send({ t: 'ask', sid: +$('#askWho').value, preset: el.dataset.k });
   if (a === 'askf') { const q = $('#askQ').value.trim(); if (!q) return; $('#askQ').value = ''; return send({ t: 'ask', sid: +$('#askWho').value, q }); }
   if (a === 'accuse') return send({ t: 'accuse', reason: $('#reason').value });
-  if (a === 'newgame') { wantClose = true; store('fg_code', null); ws?.close(); V = null; ui = { notes: false, elim: new Set(), sections: {}, introPage: 0, fold: {} }; recLoaded = false; history.replaceState(null, '', '/'); return render(); }
+  if (a === 'newgame') { if (V && V.phase === 'lobby' && ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' })); wantClose = true; store('fg_code', null); ws?.close(); V = null; ui = { notes: false, elim: new Set(), sections: {}, introPage: 0, fold: {} }; recLoaded = false; history.replaceState(null, '', '/'); return render(); }
 });
 
 document.addEventListener('change', (e) => {
@@ -745,8 +780,12 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => navigato
 // 시작
 (function boot() {
   const params = new URLSearchParams(location.search);
-  const code = (params.get('code') || '').toUpperCase();
   const saved = localStorage.getItem('fg_code');
-  if (code && saved === code && localStorage.getItem('fg_pid_' + code)) connect(code);
+  const code = (params.get('code') || saved || '').toUpperCase();
+  // 앱을 다시 열어 주소에 방 코드가 없어도, 하던 방이 있으면 그 자리로 돌아간다
+  if (code && saved === code && localStorage.getItem('fg_pid_' + code)) {
+    if (!params.get('code')) history.replaceState(null, '', '/?code=' + code);
+    connect(code);
+  }
   render();
 })();

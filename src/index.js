@@ -13,7 +13,7 @@ async function aiCheck(env) {
   const t0 = Date.now();
   const diag = {};
   const out = await gemini(env, '"네"라고 한 단어로만 답하세요.', { maxTokens: 20, temperature: 0, timeoutMs: 15000, diag });
-  const res = { key: true, ok: !!out, ms: Date.now() - t0, reason: out ? 'ok' : (diag.reason || 'unknown'), model: diag.model || null, tried: diag.tried || [] };
+  const res = { key: true, ok: !!out, ms: Date.now() - t0, reason: out ? 'ok' : (diag.reason || 'unknown'), model: diag.model || null, list: diag.list || null, models: diag.models || [], tried: diag.tried || [] };
   aiCache = { at: Date.now(), res };
   return res;
 }

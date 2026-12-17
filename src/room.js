@@ -10,6 +10,7 @@ const WRONG = [15, 30, 45];
 const MISS = [3, 5, 8];
 const HINT = [15, 30, 45];
 const QUESTIONS = [5, 3, 2];
+const LOBBY_GRACE = 10 * 60000;
 const AI_CAP = 80;
 
 const PRESET_Q = {
@@ -105,10 +106,9 @@ export class GameRoom {
     const pid = this.sockets.get(ws);
     this.sockets.delete(ws);
     if (!this.s) return;
-    if (this.s.phase === 'lobby' && pid && !this.connectedIds().includes(pid)) {
-      this.s.players = this.s.players.filter(p => p.id !== pid);
-      if (this.s.hostId === pid) this.s.hostId = this.s.players[0]?.id || null;
-    }
+    // 화면을 내리거나 잠깐 끊겨도 자리는 그대로 둔다. 대기실에서 오래(10분) 안 돌아오면 그때 뺀다.
+    const p = pid && this.player(pid);
+    if (p && !this.connectedIds().includes(pid)) { p.goneAt = Date.now(); this.save(); }
     this.broadcast();
   }
 
@@ -123,6 +123,11 @@ export class GameRoom {
     if (!pid) return this.sendTo(ws, { t: 'err', msg: '먼저 입장해 주세요.' });
     const me = this.player(pid);
     if (!me) return;
+    if (m.t === 'leave') {
+      // 대기실에서 스스로 나가면 바로 자리를 비운다 (게임 중에는 자리를 남겨 둔다)
+      if (s.phase === 'lobby') { me.goneAt = 0; this.sockets.delete(ws); s.players = s.players.filter(p => p.id !== pid); if (s.hostId === pid) s.hostId = s.players[0]?.id || null; this.save(); this.broadcast(); }
+      return;
+    }
 
     switch (m.t) {
       case 'update':
@@ -178,9 +183,22 @@ export class GameRoom {
     if ([1, 2, 3].includes(m.diff)) p.diff = m.diff;
   }
 
+  pruneLobby(grace) {
+    const s = this.s, now = Date.now(), on = this.connectedIds();
+    const gone = s.players.filter(p => !on.includes(p.id) && p.goneAt && now - p.goneAt > grace);
+    if (!gone.length) return false;
+    s.players = s.players.filter(p => !gone.includes(p));
+    if (!s.players.some(p => p.id === s.hostId)) s.hostId = (s.players.find(p => on.includes(p.id)) || s.players[0])?.id || null;
+    this.broadcast();
+    return true;
+  }
+
   join(ws, m) {
     const s = this.s;
     let p = m.pid ? this.player(m.pid) : null;
+    if (p) delete p.goneAt;
+    // 방이 꽉 찼으면 2분 넘게 안 돌아온 사람 자리를 비운다
+    if (!p && s.phase === 'lobby' && s.players.length >= 4) this.pruneLobby(2 * 60000);
     if (!p) {
       if (s.phase !== 'lobby') return this.sendTo(ws, { t: 'err', msg: '이미 시작한 방이에요. 새 방을 만들어 주세요.', fatal: true });
       if (s.players.length >= 4) return this.sendTo(ws, { t: 'err', msg: '이 방은 4명이 다 찼어요.', fatal: true });
@@ -295,6 +313,7 @@ export class GameRoom {
 
   tick() {
     const s = this.s;
+    if (s && s.phase === 'lobby') this.pruneLobby(LOBBY_GRACE);
     if (s && this.sockets.size) {
       const sig = this.netSig();
       if (sig !== this.lastNetSig) { const first = this.lastNetSig === undefined; this.lastNetSig = sig; if (!first) this.broadcast(); }
