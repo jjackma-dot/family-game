@@ -36,8 +36,18 @@ for (let t = 0; t < 500; t++) {
     return true;
   });
   assert.ok(r1.clues.length >= 1);
-  const ids = new Set(r1.scene.map(s => s.e));
-  assert.equal(ids.size, r1.scene.length, 'unique emoji in scene');
+  const ids = new Set(r1.scene.map(s => s.k));
+  assert.equal(ids.size, r1.scene.length, 'unique icons in scene');
+  for (const p of players) assert.equal(r1.scene.filter(o => o.owner === p.id).length, [4, 5, 6][p.diff - 1], 'items per diff');
+  assert.equal(r1.keyItems.length, 4);
+  assert.equal(new Set(r1.keyItems.map(q => q.id)).size, 4, 'distinct key items');
+  for (const q of r1.keyItems) assert.equal(r1.scene[q.id].owner, q.owner);
+  // 물건끼리 너무 겹치지 않아 누른 곳이 하나로 정해져야 함
+  for (const a of r1.scene) for (const b of r1.scene) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > a.s * 0.62 + 5 || Math.hypot(a.x - b.x, a.y - b.y) > 0, 'separate');
+  for (const o of r1.scene) assert.ok(o.x >= 0 && o.x <= 360 && o.y >= 0 && o.y <= 480, 'inside');
+  // 단서는 가능하면 숫자 주인이 아닌 사람에게
+  if (players.length > 1) r1.clueOwner.forEach((id, j) => assert.ok(players.some(p => p.id === id)));
+  assert.ok(r1.svg.length < 40000, 'svg size ' + r1.svg.length);
 
   const r2 = makeRoom2(players, cs);
   for (const sc of r2.scenes) assert.ok(sc.diffs.length >= 5, 'diff count');

@@ -40,6 +40,17 @@ sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: room }) 
 if (!t().includes('이 방에서 할 일')) errors.push('task box');
 w.document.querySelector('[data-act=fold]').click();
 if (t().includes('2. ')) errors.push('fold');
+// 1번 방 숨은그림찾기와 자물쇠 안내판, 다른 방 안내판
+w.document.querySelector('[data-act=fold]').click();
+for (let i = 0; i < 5; i++) {
+  const rv = views.find(v => v.phase === 'room' && v.roomIdx === i);
+  if (!rv) { errors.push('no view room' + i); continue; }
+  sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: rv }) });
+  if (i === 0) {
+    if (!w.document.querySelector('#hscene path')) errors.push('hidden scene');
+    if (!t().includes('키 물건 4개 = 숫자 4개') || !t().includes('남은 물건')) errors.push('lock board');
+  } else if (!t().includes('정답') || !t().includes('진행')) errors.push('guide room' + i);
+}
 // 연결 끊김 안내
 sock.onclose();
 if (w.document.querySelector('#reconn').classList.contains('hidden')) errors.push('reconnect banner');

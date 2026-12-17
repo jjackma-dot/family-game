@@ -1,4 +1,5 @@
 // 판마다 새 사건과 방 문제를 만드는 코드. 정답은 서버에만 남는다.
+import { ICONS, makeHall } from './hidden.js';
 import { ITEMS, CARD_SYMBOLS, SUSPECTS, COLORS, SHOES, ALIBI_PLACES, HIDE_PLACES, METHODS } from './content.js';
 
 export const rnd = (n) => Math.floor(Math.random() * n);
@@ -59,22 +60,6 @@ export function makeCase(players) {
 }
 
 // ---------- 방 1: 숨은그림찾기 + 순서 추리 ----------
-function placeItems(items, W, H) {
-  const placed = [];
-  for (const it of items) {
-    let best = null, bestD = -1;
-    for (let t = 0; t < 40; t++) {
-      const x = 20 + Math.random() * (W - 40), y = 20 + Math.random() * (H - 40);
-      let d = Infinity;
-      for (const p of placed) d = Math.min(d, Math.hypot(p.x - x, p.y - y) - (p.s + it.s) / 2);
-      if (d > bestD) { bestD = d; best = { x, y }; }
-      if (d > 6) break;
-    }
-    placed.push({ ...it, x: Math.round(best.x), y: Math.round(best.y) });
-  }
-  return placed;
-}
-
 function permutations(a) {
   if (a.length <= 1) return [a];
   const out = [];
@@ -82,19 +67,19 @@ function permutations(a) {
   return out;
 }
 
-export function makeOrderClues(order, labels) {
+export function makeOrderClues(order, labels, withKeys = false) {
   // order: 키 번호들의 실제 순서. labels[k]: 화면에 보일 이름
   const pos = {}; order.forEach((k, i) => pos[k] = i);
   const keys = order.slice();
   const all = permutations(keys);
   const cands = [];
   for (const a of keys) for (const b of keys) if (a !== b) {
-    if (pos[a] < pos[b]) cands.push({ txt: `${labels[a]} 숫자는 ${labels[b]} 숫자보다 앞이에요.`, ok: p => p.indexOf(a) < p.indexOf(b) });
-    if (pos[b] === pos[a] + 1) cands.push({ txt: `${labels[a]} 숫자 바로 다음이 ${labels[b]} 숫자예요.`, ok: p => p.indexOf(b) === p.indexOf(a) + 1 });
+    if (pos[a] < pos[b]) cands.push({ ks: [a, b], txt: `${labels[a]} 숫자는 ${labels[b]} 숫자보다 앞이에요.`, ok: p => p.indexOf(a) < p.indexOf(b) });
+    if (pos[b] === pos[a] + 1) cands.push({ ks: [a, b], txt: `${labels[a]} 숫자 바로 다음이 ${labels[b]} 숫자예요.`, ok: p => p.indexOf(b) === p.indexOf(a) + 1 });
   }
   for (const a of keys) {
-    if (pos[a] === 0) cands.push({ txt: `${labels[a]} 숫자가 맨 앞이에요.`, ok: p => p[0] === a });
-    if (pos[a] === 3) cands.push({ txt: `${labels[a]} 숫자가 맨 끝이에요.`, ok: p => p[3] === a });
+    if (pos[a] === 0) cands.push({ ks: [a], txt: `${labels[a]} 숫자가 맨 앞이에요.`, ok: p => p[0] === a });
+    if (pos[a] === 3) cands.push({ ks: [a], txt: `${labels[a]} 숫자가 맨 끝이에요.`, ok: p => p[3] === a });
   }
   const sh = shuffle(cands);
   const chosen = [];
@@ -109,38 +94,47 @@ export function makeOrderClues(order, labels) {
     const without = chosen.filter((_, j) => j !== i);
     if (all.filter(p => without.every(c => c.ok(p))).length === 1) chosen.splice(i, 1);
   }
-  return chosen.map(c => c.txt);
+  return withKeys ? chosen.map(c => ({ txt: c.txt, ks: c.ks })) : chosen.map(c => c.txt);
 }
 
 export function makeRoom1(players) {
   const P = players.length;
-  const per = players.map(p => [4, 6, 8][p.diff - 1]);
+  const per = players.map(p => [4, 5, 6][p.diff - 1]);
   const total = per.reduce((a, b) => a + b, 0);
-  const bank = shuffle(ITEMS);
-  const targets = bank.slice(0, total);
-  const decoys = bank.slice(total, total + 12);
-  const sizeFor = d => [36, 28, 21][d - 1];
+  const bank = shuffle(ICONS);
+  const decoyN = Math.min(6, bank.length - total);
   let k = 0;
-  const lists = players.map((p, i) => {
-    const l = targets.slice(k, k + per[i]); k += per[i];
-    return l.map(it => ({ ...it, owner: p.id, s: sizeFor(p.diff) }));
+  const objs = [];
+  players.forEach((p, i) => {
+    bank.slice(k, k + per[i]).forEach(ic => objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: p.diff, owner: p.id }));
+    k += per[i];
   });
-  // 키 물건 4개: 플레이어에게 돌아가며 배정 (목록의 앞쪽 물건)
+  bank.slice(k, k + decoyN).forEach((ic, j) => objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: 1 + (j % 3), owner: null }));
+  const { svg, placed } = makeHall(shuffle(objs));
+  const scene = placed.map((o, i) => ({ id: i, k: o.k, n: o.n, r: o.r, x: o.x, y: o.y, s: o.s, owner: o.owner }));
+  // 키 물건 4개: 사람마다 돌아가며 1개씩 (3명이면 한 명이 2개)
   const keyItems = [];
   for (let j = 0; j < 4; j++) {
-    const pl = j % P;
-    const idx = Math.floor(j / P);
-    keyItems.push({ e: lists[pl][idx].e, n: lists[pl][idx].n, owner: players[pl].id, digit: rnd(10) });
+    const pl = players[j % P];
+    const mine = scene.filter(o => o.owner === pl.id && !keyItems.some(q => q.id === o.id));
+    const it = mine[rnd(mine.length)];
+    keyItems.push({ id: it.id, k: it.k, n: it.n, owner: pl.id, digit: rnd(10) });
   }
   const order = shuffle([0, 1, 2, 3]);
   const code = order.map(j => keyItems[j].digit).join('');
-  const labels = keyItems.map(k => k.e);
-  const clues = makeOrderClues(order, labels);
-  const all = shuffle([...lists.flat(), ...decoys.map(it => ({ ...it, owner: null, s: 22 + rnd(10) }))]);
-  const scene = placeItems(all, 360, 480).map((it, i) => ({ id: i, e: it.e, x: it.x, y: it.y, s: it.s, rot: rnd(50) - 25, owner: it.owner, n: it.n, r: it.r }));
-  // 단서는 키 주인이 아닌 사람에게 우선 배정
-  const clueOwner = clues.map((_, i) => players[(i + 1) % P].id);
-  return { scene, keyItems, order, code, clues, clueOwner, found: {} };
+  const clueObjs = makeOrderClues(order, keyItems.map(q => q.n), true);
+  const clues = clueObjs.map(c => c.txt);
+  // 단서는 그 단서에 나온 숫자의 주인이 아닌 사람에게, 고르게 나눠 준다
+  const load = Object.fromEntries(players.map(p => [p.id, 0]));
+  const clueOwner = clueObjs.map(c => {
+    const owners = c.ks.map(j => keyItems[j].owner);
+    let cand = players.filter(p => !owners.includes(p.id));
+    if (!cand.length) cand = players;
+    cand = cand.slice().sort((a, b) => load[a.id] - load[b.id]);
+    load[cand[0].id]++;
+    return cand[0].id;
+  });
+  return { svg, scene, keyItems, order, code, clues, clueOwner, found: {}, tries: [] };
 }
 
 // ---------- 방 2: 틀린그림찾기 ----------

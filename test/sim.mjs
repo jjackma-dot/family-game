@@ -49,8 +49,9 @@ async function game(profiles, opts = {}) {
     const r = S.rooms.r1;
     // 다른 사람 물건 누르기 = 헛손질
     const other = r.scene.find(x => x.owner && x.owner !== pidOf(socks[0]));
-    if (other) { const before = S.timer.endsAt; await send(socks[0], { t: 'tap', id: other.id }); if (S.timer.endsAt >= before) throw new Error('miss not penalized'); }
-    for (const it of r.scene.filter(x => x.owner)) await send(it.owner, { t: 'tap', id: it.id });
+    if (other) { const before = S.timer.endsAt; await send(socks[0], { t: 'tap', x: other.x, y: other.y }); if (S.timer.endsAt >= before) throw new Error('miss not penalized'); }
+    for (const it of r.scene.filter(x => x.owner)) await send(it.owner, { t: 'tap', x: it.x, y: it.y });
+    if (r.scene.some(x => x.owner && !r.found[x.id])) throw new Error('item not found by tap');
     for (const k of r.keyItems) if (!(S.notes[k.owner] || []).some(n => n.includes(String(k.digit)))) throw new Error('digit note missing');
     await send(socks[1 % socks.length], { t: 'lock', code: '0000' === r.code ? '1111' : '0000' });
     await send(socks[0], { t: 'lock', code: r.code });

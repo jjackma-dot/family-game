@@ -1,4 +1,5 @@
 // 게임 방 하나 = Durable Object 하나. 정답, 타이머, 별 계산을 모두 여기서 한다.
+import { ICONS } from './hidden.js';
 import { makeCase, makeRoom1, makeRoom2, makeRoom3, makeRoom4, makeRoom5, avgDiff, shuffle } from './gen.js';
 import { aiStory, aiAnswer, aiHint, aiJudgeReason, aiEnding } from './ai.js';
 import { ROOM_NAMES, AGE_NAMES, DIFF_NAMES } from './content.js';
@@ -19,7 +20,7 @@ const PRESET_Q = {
 };
 
 const FALLBACK_ROOMS = [
-  '현관 홀이에요. 바닥에 물건이 잔뜩 흩어져 있어요. 각자 찾을 물건을 찾아보세요!',
+  '현관 홀이에요. 그림 곳곳에 물건이 숨어 있어요. 각자 내 목록의 물건을 찾아보세요!',
   '박사님의 서재예요. 감시카메라 사진 두 장을 비교하면 범인의 흔적이 보일 거예요.',
   '정원 미로예요. 지도를 보는 사람과 걷는 사람이 힘을 합쳐야 해요.',
   '부엌과 식료품 창고예요. 카드 뒤에 숨은 쪽지로 거짓말쟁이를 찾아요.',
@@ -332,8 +333,8 @@ export class GameRoom {
       case 0: {
         const r = s.rooms.r1;
         return [
-          '자기 목록의 물건을 그림에서 찾아 누르면 키 물건 뒤의 숫자가 나와요.',
-          '순서 단서는 다른 사람 수첩에 있어요. 서로 읽어 주며 순서를 맞춰 보세요.',
+          '그림을 두 번 누르면 크게 보여요. 벽지 무늬, 가구 가장자리, 외투와 화분 뒤, 바닥 결 사이를 살펴보세요. 물건은 뒤집히거나 돌아가 있을 수 있어요.',
+          '🔑 키 물건을 찾으면 내 숫자가 수첩에 생겨요. 순서 단서는 숫자 주인이 아닌 사람 수첩에 있으니 서로 읽어 주세요.',
           `번호 앞 두 자리는 ${r.code.slice(0, 2)}예요.`,
         ];
       }
@@ -429,23 +430,33 @@ export class GameRoom {
   r1(pid, m) {
     const s = this.s, r = s.rooms.r1;
     if (m.t === 'tap') {
-      const it = r.scene[m.id | 0];
-      if (!it || r.found[it.id]) return;
-      if (it.owner !== pid) return this.penalize(pid, 'miss'), this.broadcast();
+      const x = +m.x, y = +m.y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const near = r.scene.filter(o => !r.found[o.id] && Math.hypot(o.x - x, o.y - y) <= o.s * 0.62 + 5)
+        .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+      const it = near.find(o => o.owner === pid);
+      if (!it) {
+        if (r.scene.some(o => r.found[o.id] && Math.hypot(o.x - x, o.y - y) <= o.s * 0.62 + 5)) return; // 이미 찾은 것
+        this.penalize(pid, 'miss');
+        return this.broadcast();
+      }
       r.found[it.id] = true;
       this.progress();
-      const mine = r.scene.filter(x => x.owner === pid);
-      if (mine.every(x => r.found[x.id])) {
-        r.keyItems.filter(k => k.owner === pid).forEach(k => this.note([pid], `${k.e} ${k.n} 뒤에서 숫자 ${k.digit}을(를) 찾았어요.`));
-        this.toast([pid], '목록을 다 찾았어요! 수첩에 숫자가 생겼어요.', 'good');
-      }
+      const key = r.keyItems.find(q => q.id === it.id);
+      if (key) {
+        this.note([pid], `🔑 ${key.n} → 숫자 ${key.digit}`);
+        this.toast([pid], `🔑 키 물건 ${key.n}! 내 숫자는 ${key.digit}이에요. 다른 사람에게 알려 주세요.`, 'good');
+      } else this.toast([pid], `${it.n} 찾았어요!`, 'good');
       return this.broadcast();
     }
     if (m.t === 'lock') {
       const code = String(m.code || '').replace(/\D/g, '');
       if (code.length !== 4) return;
       if (code === r.code) { this.progress(); this.toast(null, '딸깍! 현관 홀 자물쇠가 열렸어요.', 'good'); return this.clearRoom(); }
+      const hit = [...code].filter((c, i) => c === r.code[i]).length;
+      r.tries.push({ code, hit, by: this.player(pid).name });
       this.penalize(pid, 'wrong');
+      this.toast(null, `${this.player(pid).name}님이 ${code}를 넣었어요. 자리까지 맞은 숫자 ${hit}개.`, hit ? '' : 'bad');
       return this.broadcast();
     }
   }
@@ -726,11 +737,22 @@ export class GameRoom {
 
   v1(pid) {
     const r = this.s.rooms.r1, me = this.player(pid);
+    const keyOf = id => r.keyItems.find(q => q.id === id);
     return {
-      scene: r.scene.map(i => ({ id: i.id, e: i.e, x: i.x, y: i.y, s: i.s, rot: i.rot, f: !!r.found[i.id] })),
-      list: r.scene.filter(i => i.owner === pid).map(i => ({ id: i.id, label: me.age === 'low' ? i.e : me.age === 'adult' ? i.r : i.n, pic: me.age === 'low', f: !!r.found[i.id] })),
-      keys: r.keyItems.map(k => ({ e: k.e, mine: k.owner === pid })),
-      progress: { found: Object.keys(r.found).length, total: r.scene.filter(i => i.owner).length },
+      svg: r.svg,
+      found: r.scene.filter(o => r.found[o.id]).map(o => ({ x: o.x, y: o.y, s: o.s, mine: o.owner === pid })),
+      list: r.scene.filter(o => o.owner === pid).map(o => {
+        const kq = keyOf(o.id), f = !!r.found[o.id];
+        return { pic: me.diff === 1 ? ICONS.find(i => i.k === o.k)?.d : null, label: me.diff === 3 && me.age === 'adult' ? o.r : o.n, key: !!kq, digit: kq && f ? kq.digit : null, f };
+      }),
+      board: this.s.players.map(p => ({
+        name: p.name, me: p.id === pid,
+        keys: r.keyItems.filter(q => q.owner === p.id).length,
+        keysFound: r.keyItems.filter(q => q.owner === p.id && r.found[q.id]).length,
+        clues: r.clueOwner.filter(c => c === p.id).length,
+        left: r.scene.filter(o => o.owner === p.id && !r.found[o.id]).length,
+      })),
+      tries: r.tries.slice(-3),
     };
   }
 
@@ -747,6 +769,7 @@ export class GameRoom {
       found: sc.diffs.filter(d => d.found).map(d => ({ x: d.x, y: d.y, r: d.r })),
       counts: r.scenes.map(x => ({ found: x.diffs.filter(d => d.found).length, total: x.diffs.length, names: x.pair.map(id => this.player(id).name) })),
       colorTable: r.colorViewers.includes(pid) ? cs.suspects.map(x => ({ name: `${x.role} ${x.name}`, v: `${x.color.e} ${x.color.n}` })) : null,
+      colorBy: r.colorViewers.map(id => this.player(id).name),
       elimNeed: r.elimAnswer.length, elimDone: r.elimDone,
     };
   }

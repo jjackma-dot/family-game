@@ -72,3 +72,12 @@ svg.scene text { cursor: pointer; user-select: none; }
 .stars { font-size: 34px; text-align: center; letter-spacing: 4px; }
 #net { font-size: 14px; }
 #reconn { position: sticky; top: 46px; z-index: 6; background: #6b2a2a; color: #fff; text-align: center; padding: 8px; font-size: 15px; }
+svg.hscene { background: none; touch-action: pan-y; }
+svg.hscene.zoomed { touch-action: none; }
+.center { text-align: center; margin: 4px 0 8px; }
+.list span { display: inline-flex; align-items: center; gap: 4px; }
+svg.ico { width: 26px; height: 26px; color: #f3e6c4; }
+.slots { letter-spacing: 4px; color: #f5d36b; margin-left: 6px; }
+.guide { margin-top: 8px; padding-top: 8px; border-top: 1px solid #2f3a66; font-size: 14px; }
+.guide div { margin: 3px 0; }
+.guide b { color: #f5d36b; margin-right: 4px; }

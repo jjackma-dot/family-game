@@ -15,7 +15,7 @@ let net = { up: false, rtt: null, lastPong: 0, check: null, ai: null };
 const NET_DOT = { good: '🟢', ok: '🟡', weak: '🟠', off: '🔴' };
 const NET_TXT = { good: '연결 좋음', ok: '연결 보통', weak: '연결 약함', off: '끊김' };
 const ROOM_TASK = [
-  ['내 목록의 물건을 그림에서 찾아 눌러요. 남의 물건이나 엉뚱한 곳을 누르면 시간이 줄어요.', '키 물건 숫자와 순서 단서를 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
+  ['내 목록의 물건이 그림 속에 숨어 있어요. 찾아서 누르세요. 두 번 누르면 크게 보여요. 엉뚱한 곳을 누르면 시간이 줄어요.', '🔑 키 물건을 찾으면 내 숫자가 나와요. 숫자와 순서 단서를 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
   ['짝과 서로 다른 사진을 말로 비교해 달라진 곳을 찾아 눌러요.', '바닥에 떨어진 증거와 옷 색 표로 범인이 아닌 사람을 골라요.'],
   ['지도 담당이 말로 길을 알려 주고, 걷는 담당이 버튼으로 움직여요.', '첫 구간에서 나온 발자국과 신발 표로 범인이 아닌 사람을 골라요.'],
   ['카드를 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요.', '짝을 맞추면 나오는 쪽지와 용의자들의 말을 비교해 거짓말쟁이를 골라요.'],
@@ -126,10 +126,55 @@ function render() {
   if (p === 'end') return renderEnd();
   const hint = V.hint ? [['hint', `<div class="card">💡 <b>힌트 ${V.hint.lv}</b> ${esc(V.hint.text)}</div>`]] : [];
   const t = ROOM_TASK[V.roomIdx], folded = ui.fold[V.roomIdx];
-  hint.unshift(['task', t ? `<div class="card" data-act="fold" style="padding:8px 12px"><b>🎯 이 방에서 할 일</b> <span class="muted">${folded ? '펼치기 ▾' : '접기 ▴'}</span>${folded ? '' : `<p>1. ${esc(t[0])}</p><p>2. ${esc(t[1])}</p>`}</div>` : '']);
+  hint.unshift(['task', t ? `<div class="card" data-act="fold" style="padding:8px 12px"><b>🎯 이 방에서 할 일</b> <span class="muted">${folded ? '펼치기 ▾' : '접기 ▴'}</span>${folded ? '' : `<p>1. ${esc(t[0])}</p><p>2. ${esc(t[1])}</p>${guideRows()}`}</div>` : '']);
   if (p === 'final') return sections([...hint, ...renderFinal()]);
+  if (V.roomIdx !== 0) ui.zoom = null;
   const r = [renderR1, renderR2, renderR3, renderR4, renderR5][V.roomIdx];
   sections([...hint, ...r()]);
+}
+
+// 방마다 정답 모양, 내 폰과 남의 폰에 있는 것, 진행 상황
+function guideRows() {
+  const r = V.r;
+  if (!r || V.phase !== 'room') return '';
+  let rows = [];
+  const el = n => n ? `범인 아닌 사람 ${n}명 지우기` : '';
+  const elimSt = r.elimNeed ? ` · 용의자 지우기 ${r.elimDone ? '완료' : '아직'}` : '';
+  if (V.roomIdx === 1) {
+    const tot = r.counts.reduce((a, c) => a + c.total, 0), fd = r.counts.reduce((a, c) => a + c.found, 0);
+    rows = [
+      ['정답', `달라진 곳 ${tot}곳 모두 찾기 + ${el(r.elimNeed)}`],
+      ['내 폰', `${r.mode === 'before' ? '사건 전 사진' : r.mode === 'after' ? '사건 후 사진' : '사건 전·후 사진 둘 다'}${r.colorTable ? ', 옷 색 표' : ''}`],
+      ['다른 폰', `${r.partner ? `${r.partner}: ${r.mode === 'before' ? '사건 후' : '사건 전'} 사진 · ` : ''}옷 색 표: ${(r.colorBy || []).join(', ')}`],
+      ['단서', '달라진 곳에서 나온 증거는 그 사진을 본 두 사람 수첩에 적혀요'],
+      ['진행', `달라진 곳 ${fd}/${tot}${elimSt}`],
+    ];
+  } else if (V.roomIdx === 2) {
+    const role = { nav: '🗺️ 지도 담당 (길을 말로 알려 줘요)', drv: '🧒 걷는 담당 (주변만 보여요)', solo: '혼자 지도 보며 걷기', none: '지금은 쉬는 차례, 신발 표 맞춰 보기' }[r.role];
+    rows = [
+      ['정답', `미로 3구간 빠져나오기 + ${el(r.elimNeed)}`],
+      ['내 역할', role],
+      ['단서', '첫 구간 출구의 발자국은 그 구간 두 사람 수첩에, 신발 표는 모두에게 있어요'],
+      ['진행', `구간 ${r.segs.filter(x => x.done).length}/3${elimSt}`],
+    ];
+  } else if (V.roomIdx === 3) {
+    rows = [
+      ['정답', `카드 짝 ${r.pairs.total}쌍 맞추기 + 거짓말한 사람 1명 고르기`],
+      ['내 폰', `내 카드 ${r.cards.length}장. 짝은 다른 사람 폰에 있을 수 있어요`],
+      ['단서', '짝을 맞추면 나온 쪽지가 그 두 사람 수첩에 적혀요. 용의자의 말은 모두에게 보여요'],
+      ['진행', `짝 ${r.pairs.done}/${r.pairs.total} · 거짓말쟁이 ${r.liarDone ? '찾음' : '아직'}`],
+    ];
+  } else if (V.roomIdx === 4) {
+    const mine = r.games.filter(g => g.mine).length;
+    rows = [
+      ['정답', `톱니 미니게임 ${r.games.length}개 모두 끝내기`],
+      ['내 폰', mine ? `내 미니게임 ${mine}개` : '내 미니게임은 없어요. 다른 사람을 도와요'],
+      ['단서', '끝낸 사람 수첩에 글자 조각이 생겨요. 조각을 이어 붙인 말은 마지막 고발에서 숨긴 곳을 고를 때 써요'],
+      ['진행', `${r.games.filter(g => g.done).length}/${r.games.length}`],
+    ];
+  }
+  if (!rows.length) return '';
+  return `<div class="guide">${rows.map(([a, b]) => `<div><b>${esc(a)}</b> ${esc(b)}</div>`).join('')}</div>`;
 }
 
 function renderDrawer() {
@@ -300,16 +345,67 @@ function renderResult() {
 }
 
 // ---------- 방 1: 현관 홀 ----------
+const ZW = 180, ZH = 240;
+function r1Scene(r) {
+  const z = ui.zoom;
+  const vb = z ? `${Math.round(z.x)} ${Math.round(z.y)} ${ZW} ${ZH}` : '0 0 360 480';
+  const marks = r.found.map(f => `<circle cx="${f.x}" cy="${f.y}" r="${Math.round(f.s * 0.62)}" fill="none" stroke="${f.mine ? '#8fe3a4' : '#f5d36b'}" stroke-width="3"/>`).join('');
+  return `<svg class="scene hscene${z ? ' zoomed' : ''}" id="hscene" viewBox="${vb}">${r.svg}${marks}</svg>
+    <p class="muted center">${z ? '🔍 2배로 보는 중 · 끌어서 옮기기 · 두 번 누르면 원래대로' : '두 번 누르면 2배로 커져요'}</p>`;
+}
+function icon(d, cls = 'ico') {
+  return `<svg class="${cls}" viewBox="0 0 24 24"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
 function renderR1() {
   const r = V.r;
-  const scene = `<svg class="scene" viewBox="0 0 360 480">${r.scene.map(i => `<text data-act="tap" data-id="${i.id}" x="${i.x}" y="${i.y}" font-size="${i.s}" text-anchor="middle" dominant-baseline="central" transform="rotate(${i.rot} ${i.x} ${i.y})" opacity="${i.f ? 0.22 : 1}">${i.e}</text>`).join('')}</svg>`;
+  const left = r.list.filter(i => !i.f).length;
+  const items = r.list.map(i => `<span class="${i.f ? 'done' : ''}">${i.pic ? icon(i.pic) : ''}${i.key ? '🔑' : ''}${esc(i.label)}${i.digit !== null ? ` → <b>${i.digit}</b>` : ''}</span>`).join('');
+  const multi = r.board.some(b => b.keys !== 1);
+  const share = multi ? r.board.filter(b => b.keys).map(b => `${b.name} ${b.keys}개`).join(', ') : '한 사람에 1개씩';
+  const board = r.board.map(b => `<div class="sus"><span>${b.me ? '<b>' : ''}${esc(b.name)}${b.me ? ' (나)</b>' : ''}</span><span>🔑 ${b.keysFound}/${b.keys} · 📜 단서 ${b.clues} · 남은 물건 ${b.left}</span></div>`).join('');
+  const tries = r.tries.length ? `<p class="muted">${r.tries.map(t => `${esc(t.by)}: ${t.code} → 자리 맞음 ${t.hit}개`).join('<br>')}</p>` : '';
   return [
-    ['r1s', scene],
-    ['r1l', `<div class="card"><h3>내가 찾을 것</h3><div class="list">${r.list.map(i => `<span class="${i.pic ? 'pic' : ''} ${i.f ? 'done' : ''}">${esc(i.label)}</span>`).join('')}</div>
-      <p class="muted">키 물건: ${r.keys.map(k => `${k.e}${k.mine ? '(내 것)' : ''}`).join(' ')} · 전체 ${r.progress.found}/${r.progress.total}</p></div>`],
-    ['r1k', `<div class="card"><h3>🔒 현관 자물쇠 (네 자리)</h3><p class="muted">키 물건 숫자를 순서 단서대로 놓아요. 순서 단서는 수첩에 있어요.</p>
-      <div class="row"><input id="lockIn" inputmode="numeric" maxlength="4" placeholder="0000"><button data-act="lock">열기</button></div></div>`],
+    ['r1s', r1Scene(r)],
+    ['r1l', `<div class="card"><h3>내가 찾을 것 <span class="muted">남은 ${left}개</span></h3><div class="list">${items}</div>
+      <p class="muted">🔑 표시가 키 물건이에요. 찾으면 내 숫자가 나와요.</p></div>`],
+    ['r1k', `<div class="card"><h3>🔒 자물쇠 4자리 <span class="slots">_ _ _ _</span></h3>
+      <p>키 물건 4개 = 숫자 4개 (${esc(share)}). 순서 단서는 숫자 주인이 아닌 사람 수첩에 있어요. 숫자와 단서를 말로 모아 맞춰요.</p>
+      ${board}
+      <div class="row"><input id="lockIn" inputmode="numeric" maxlength="4" placeholder="0000"><button data-act="lock">열기</button></div>${tries}</div>`],
   ];
+}
+
+function mountScene(el) {
+  el.dataset.m = '1';
+  let down = null, lastTap = null, timer = null;
+  const toPt = (e) => { const pt = el.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(el.getScreenCTM().inverse()); };
+  const clampZ = (v, max) => Math.max(0, Math.min(max, v));
+  el.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, z: ui.zoom ? { ...ui.zoom } : null, moved: false }; });
+  el.addEventListener('pointermove', e => {
+    if (!down) return;
+    const dx = e.clientX - down.x, dy = e.clientY - down.y;
+    if (Math.hypot(dx, dy) > 10) down.moved = true;
+    if (down.moved && down.z) {
+      const k = ZW / el.getBoundingClientRect().width;
+      ui.zoom = { x: clampZ(down.z.x - dx * k, 360 - ZW), y: clampZ(down.z.y - dy * k, 480 - ZH) };
+      el.setAttribute('viewBox', `${Math.round(ui.zoom.x)} ${Math.round(ui.zoom.y)} ${ZW} ${ZH}`);
+    }
+  });
+  el.addEventListener('pointercancel', () => { down = null; });
+  el.addEventListener('pointerup', e => {
+    if (!down) return;
+    const moved = down.moved; down = null;
+    if (moved) return;
+    const p = toPt(e), now = Date.now();
+    if (lastTap && now - lastTap.t < 320 && Math.hypot(lastTap.x - e.clientX, lastTap.y - e.clientY) < 40) {
+      clearTimeout(timer); lastTap = null;
+      ui.zoom = ui.zoom ? null : { x: clampZ(p.x - ZW / 2, 360 - ZW), y: clampZ(p.y - ZH / 2, 480 - ZH) };
+      render();
+      return;
+    }
+    lastTap = { t: now, x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => { lastTap = null; send({ t: 'tap', x: Math.round(p.x), y: Math.round(p.y) }); }, 300);
+  });
 }
 
 // ---------- 방 2: 서재 ----------
@@ -405,6 +501,8 @@ function renderR5() {
 }
 
 function mountWidgets() {
+  const hs = document.querySelector('#hscene:not([data-m])');
+  if (hs) mountScene(hs);
   document.querySelectorAll('.gw:not([data-m])').forEach(el => {
     el.dataset.m = '1';
     const p = JSON.parse(el.dataset.params);
@@ -598,7 +696,6 @@ document.addEventListener('click', async (e) => {
     if (confirm(`힌트 ${V.hintLv + 1}단계를 받으면 ${V.hintCost}초가 줄어요. 받을까요?`)) send({ t: 'hint' });
     return;
   }
-  if (a === 'tap') return send({ t: 'tap', id: +el.dataset.id });
   if (a === 'lock') { const v = $('#lockIn').value; if (v.length === 4) send({ t: 'lock', code: v }); return; }
   if (a === 'spot') {
     const rect = el.getBoundingClientRect();
