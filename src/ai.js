@@ -1,8 +1,12 @@
 // Gemini 호출. 키는 Worker 비밀값 GEMINI_API_KEY에만 있다. 실패하면 null을 돌려주고 게임은 내장 문장으로 계속된다.
 const MODELS = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
 
-export async function gemini(env, prompt, { json = false, maxTokens = 400, temperature = 0.8, timeoutMs = 9000 } = {}) {
-  if (!env.GEMINI_API_KEY) return null;
+// diag 객체를 넘기면 실패 원인을 적어 준다 (키 값은 절대 적지 않는다)
+const clean = (t) => String(t || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[key]').slice(0, 160);
+
+export async function gemini(env, prompt, { json = false, maxTokens = 400, temperature = 0.8, timeoutMs = 9000, diag = null } = {}) {
+  const note = (x) => { if (diag) (diag.tried ||= []).push(x); };
+  if (!env.GEMINI_API_KEY) { if (diag) diag.reason = 'no_key'; return null; }
   const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...MODELS] : MODELS;
   for (const m of models) {
     const ctrl = new AbortController();
@@ -18,15 +22,24 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
         signal: ctrl.signal,
       });
       clearTimeout(timer);
-      if (res.status === 404 || res.status === 400) continue; // 모델 이름이 없으면 다음 후보
-      if (!res.ok) return null;
+      if (!res.ok) {
+        let st = '', msg = '';
+        try { const e = (await res.json())?.error || {}; st = e.status || ''; msg = clean(e.message); } catch { }
+        note({ model: m, http: res.status, status: st, msg });
+        if (diag) diag.reason = `http_${res.status}`;
+        if (res.status === 404 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
+        return null;
+      }
       const data = await res.json();
       const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-      if (!text) return null;
+      if (!text) { note({ model: m, http: 200, status: 'EMPTY', msg: clean(data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason) }); if (diag) diag.reason = 'empty'; return null; }
+      if (diag) diag.model = m;
       if (!json) return text.trim();
       try { return JSON.parse(text); } catch { return null; }
-    } catch {
+    } catch (e) {
       clearTimeout(timer);
+      note({ model: m, http: 0, status: e?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK', msg: clean(e?.message) });
+      if (diag) diag.reason = e?.name === 'AbortError' ? 'timeout' : 'network';
       return null;
     }
   }

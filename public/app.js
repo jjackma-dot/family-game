@@ -192,11 +192,22 @@ async function runCheck() {
     const a = await (await fetch('/api/ai-check', { cache: 'no-store' })).json();
     net.ai = a;
     c.ai = a.ok ? true : 'mid';
-    c.aiTxt = a.ok ? '사용 가능' : a.key ? '응답 없음, 기본 대사로 진행' : '키 없음, 기본 대사로 진행';
+    c.aiTxt = a.ok ? '사용 가능' : `${aiWhy(a)}, 기본 대사로 진행`;
   } catch { c.ai = 'mid'; c.aiTxt = '확인 못 함, 기본 대사로 진행'; }
   c.wake = 'wakeLock' in navigator ? true : 'mid';
   c.wakeTxt = c.wake === true ? '지원' : '미지원, 화면 자동 꺼짐을 길게 해 주세요';
   net.check = c; ui.sections = {}; render();
+}
+
+function aiWhy(a) {
+  const r = a.reason || '';
+  if (r === 'no_key') return '서버에 API 키가 없음';
+  if (r === 'http_400' || r === 'http_401' || r === 'http_403') return `키가 거부됨(${r.slice(5)})`;
+  if (r === 'http_429') return '오늘 무료 사용량 초과(429)';
+  if (r === 'http_404') return '모델을 찾지 못함(404)';
+  if (r === 'timeout') return '응답 시간 초과';
+  if (r.startsWith('http_5')) return `Google 서버 오류(${r.slice(5)})`;
+  return `응답 없음(${r || '원인 모름'})`;
 }
 
 async function loadAi() {
@@ -225,7 +236,7 @@ function saveProfile() {
 function aiLine() {
   const a = net.ai;
   if (!a || a === 'loading') return '🤖 AI 대사 확인 중…';
-  return a.ok ? '🟢 AI 대사(Gemini) 사용 가능' : '🟡 AI 대사는 쉬어요. 기본 대사로 진행해요';
+  return a.ok ? '🟢 AI 대사(Gemini) 사용 가능' : `🟡 AI 대사는 쉬어요(${esc(aiWhy(a))}). 기본 대사로 진행해요`;
 }
 
 function renderLobby() {
