@@ -631,6 +631,9 @@ setInterval(() => {
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function shuffleA(a) { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; }
 
+// 앱 설치용 서비스 워커
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => { }));
+
 // 시작
 (function boot() {
   const params = new URLSearchParams(location.search);
