@@ -1,14 +1,17 @@
 // Gemini 호출. 키는 Worker 비밀값 GEMINI_API_KEY에만 있다. 실패하면 null을 돌려주고 게임은 내장 문장으로 계속된다.
-const MODELS = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
+// 2.5-flash-lite는 새 사용자에게 막혀(404) 최신 별칭을 먼저 쓴다. 404가 난 모델은 이 서버가 켜져 있는 동안 건너뛴다.
+const MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+const dead = new Set();
 
 // diag 객체를 넘기면 실패 원인을 적어 준다 (키 값은 절대 적지 않는다)
 const clean = (t) => String(t || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[key]').slice(0, 160);
 
-export async function gemini(env, prompt, { json = false, maxTokens = 400, temperature = 0.8, timeoutMs = 9000, diag = null } = {}) {
+export async function gemini(env, prompt, { json = false, maxTokens = 400, temperature = 0.8, timeoutMs = 12000, diag = null } = {}) {
   const note = (x) => { if (diag) (diag.tried ||= []).push(x); };
   if (!env.GEMINI_API_KEY) { if (diag) diag.reason = 'no_key'; return null; }
   const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...MODELS] : MODELS;
   for (const m of models) {
+    if (dead.has(m)) continue;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -27,6 +30,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
         try { const e = (await res.json())?.error || {}; st = e.status || ''; msg = clean(e.message); } catch { }
         note({ model: m, http: res.status, status: st, msg });
         if (diag) diag.reason = `http_${res.status}`;
+        if (res.status === 404) dead.add(m);
         if (res.status === 404 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
         return null;
       }
