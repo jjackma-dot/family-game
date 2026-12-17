@@ -3,6 +3,7 @@
 const FALLBACK = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.5-flash', 'gemini-2.5-flash'];
 const dead = new Set(); // 404가 난 모델은 이 서버가 켜져 있는 동안 건너뛴다
 let listCache = { at: 0, models: null };
+const cool = new Map(); // 붐비거나 늦은 모델은 2분 동안 뒤로 미룬다
 
 // generateContent를 지원하는 flash 계열을 가볍고 안정된 순서로 고른다
 export function rankModels(names) {
@@ -51,6 +52,8 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
   const deadline = Date.now() + timeoutMs;
   const listed = (await listModels(env, diag)) || [];
   const models = [...new Set([...(env.GEMINI_MODEL ? [env.GEMINI_MODEL] : []), ...listed.slice(0, 5), ...FALLBACK])];
+  const now0 = Date.now();
+  models.sort((a, b) => ((cool.get(a) || 0) > now0) - ((cool.get(b) || 0) > now0));
   if (diag) diag.models = models.filter(m => !dead.has(m)).slice(0, 6);
   for (const m of models) {
     if (dead.has(m)) continue;
@@ -76,6 +79,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
         note({ model: m, http: res.status, status: st, msg });
         if (diag) diag.reason = `http_${res.status}`;
         if (res.status === 404) dead.add(m);
+        if (res.status === 429 || res.status >= 500) cool.set(m, Date.now() + 120000);
         if (res.status === 404 || res.status === 429 || res.status >= 500 || (res.status === 400 && !/API key|API_KEY/i.test(msg))) continue; // 모델 이름이 없으면 다음 후보
         if (diag) diag.reason = sumReason(diag.tried || []); return null;
       }
@@ -88,6 +92,7 @@ export async function gemini(env, prompt, { json = false, maxTokens = 400, tempe
     } catch (e) {
       clearTimeout(timer);
       note({ model: m, http: 0, status: e?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK', msg: clean(e?.message) });
+      cool.set(m, Date.now() + 120000);
       if (diag) diag.reason = e?.name === 'AbortError' ? 'timeout' : 'network';
       continue;
     }
