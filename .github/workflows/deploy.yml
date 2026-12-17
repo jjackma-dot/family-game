@@ -24,6 +24,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           npx wrangler secret list || true
-          sleep 5
+          sleep 25
           curl -s https://family-game.jjackma.workers.dev/api/ai-check || true
           echo
