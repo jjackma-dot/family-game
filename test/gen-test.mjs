@@ -52,7 +52,20 @@ for (let t = 0; t < 500; t++) {
   const r2 = makeRoom2(players, cs);
   for (const sc of r2.scenes) assert.ok(sc.diffs.length >= 5, 'diff count');
   const r3 = makeRoom3(players, cs);
-  assert.equal(r3.segs.length, 3);
+  assert.equal(r3.rounds.length, 2);
+  const nTeams = Math.ceil(players.length / 2);
+  for (const lanes of r3.rounds) {
+    assert.equal(lanes.length, nTeams);
+    for (const sg of lanes) {
+      if (nTeams > 1) {
+        assert.ok(sg.lever > 0 && sg.lever !== sg.maze.goal, 'lever cell');
+        assert.ok(!sg.gateOpen && !sg.leverPulled);
+      } else assert.ok(sg.gateOpen && sg.leverPulled && sg.lever === -1);
+    }
+  }
+  // 라운드 2에는 팀 안에서 역할을 바꾼다
+  r3.rounds[0].forEach((a, i) => { const b = r3.rounds[1][i]; if (a.nav !== a.drv) assert.ok(a.nav === b.drv && a.drv === b.nav, 'swap'); });
+  assert.ok(r3.rounds[0][0].find.label.includes('발자국'));
   const r4 = makeRoom4(players, cs);
   assert.equal(r4.cards.length % 2, 0);
   assert.equal(r4.noteByPair.length, r4.cards.length / 2);

@@ -114,16 +114,33 @@ async function game(profiles, opts = {}) {
   views(); await readyAll();
   // 방 3
   { const r = S.rooms.r3;
-    for (const sg of r.segs) {
-      const mz = sg.maze, w = mz.w;
-      // BFS 경로
-      const prev = { 0: -1 }, q = [0];
+    const bfs = (mz, from, to) => {
+      const w = mz.w, prev = { [from]: -1 }, q = [from];
       while (q.length) { const c = q.shift(); for (const [b, dx, dy] of [[1,0,-1],[2,1,0],[4,0,1],[8,-1,0]]) if (mz.cells[c] & b) { const n = c + dy * w + dx; if (!(n in prev)) { prev[n] = c; q.push(n); } } }
-      const path = []; for (let c = mz.goal; c !== 0; c = prev[c]) path.unshift(c);
+      const path = []; for (let c = to; c !== from; c = prev[c]) path.unshift(c); return path;
+    };
+    const walk = async (sg, path) => { const w = sg.maze.w; for (const n of path) { const d = n - sg.pos; const dir = d === 1 ? 'right' : d === -1 ? 'left' : d === w ? 'down' : 'up'; await send(sg.drv, { t: 'move', dir }); } };
+    for (const [k, lanes] of r.rounds.entries()) {
+      if (r.round !== k) throw new Error('round order ' + r.round + ' ' + k);
       views();
-      let cur = 0;
-      for (const n of path) { const d = n - cur; const dir = d === 1 ? 'right' : d === -1 ? 'left' : d === w ? 'down' : 'up'; await send(sg.drv, { t: 'move', dir }); cur = n; }
-      if (!sg.done) throw new Error('segment not done');
+      if (lanes.length > 1) {
+        // 레버 없이 출구 앞까지 가면 막혀야 한다
+        const a = lanes[0], mzA = a.maze;
+        const toGoal = bfs(mzA, a.pos, mzA.goal);
+        await walk(a, toGoal.slice(0, -1));
+        await walk(a, toGoal.slice(-1));
+        if (a.pos === mzA.goal || a.done) throw new Error('exited without levers');
+        // 각 팀 레버 당기기
+        for (const sg of lanes) { await walk(sg, bfs(sg.maze, sg.pos, sg.lever)); if (!sg.leverPulled) throw new Error('lever not pulled'); }
+        if (!lanes.every(sg => sg.gateOpen)) throw new Error('gate not opened');
+        if (k === 0) { const v = lastState(socks.find(w => true)).r; if (!v.rounds) throw new Error('no rounds view'); }
+      }
+      await walk(lanes[0], bfs(lanes[0].maze, lanes[0].pos, lanes[0].maze.goal));
+      if (!lanes[0].done) throw new Error('lane 0 not done');
+      if (lanes.length > 1) { views(); await walk(lanes[1], bfs(lanes[1].maze, lanes[1].pos, lanes[1].maze.goal)); }
+      if (!lanes.every(sg => sg.done)) throw new Error('round not done');
+      // 라운드 2는 역할이 바뀐다
+      if (k === 1 && r.rounds[0][0].nav === r.rounds[1][0].nav && r.rounds[0][0].nav !== r.rounds[0][0].drv) throw new Error('roles not swapped');
     }
     if (!r.elimDone) await send(socks[0], { t: 'elim', ids: r.elimAnswer });
   }

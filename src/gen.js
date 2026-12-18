@@ -217,21 +217,48 @@ export function makeMaze(w, h) {
   return { w, h, cells, start: 0, goal: w * h - 1 };
 }
 
+// 미로 안에서 출발→출구 길에서 2~4칸 벗어난 막다른 곳에 레버를 둔다
+export function placeLever(mz) {
+  const { w, cells, goal } = mz, N = cells.length;
+  const B = [[1, 0, -1], [2, 1, 0], [4, 0, 1], [8, -1, 0]];
+  const nb = c => B.filter(([b]) => cells[c] & b).map(([, dx, dy]) => c + dy * w + dx);
+  const prev = { 0: -1 }, q = [0];
+  while (q.length) { const c = q.shift(); for (const n of nb(c)) if (!(n in prev)) { prev[n] = c; q.push(n); } }
+  const path = new Set(); for (let c = goal; c !== -1; c = prev[c]) path.add(c);
+  const off = new Array(N).fill(-1), q2 = [...path].filter(c => c !== goal); // 출구 뒤쪽 칸은 고르지 않는다
+  for (const c of path) off[c] = 0;
+  while (q2.length) { const c = q2.shift(); for (const n of nb(c)) if (off[n] < 0) { off[n] = off[c] + 1; q2.push(n); } }
+  const cand = [];
+  for (let c = 1; c < N; c++) if (c !== goal && off[c] > 0) cand.push(c);
+  if (!cand.length) { const all = [...path].filter(c => c !== 0 && c !== goal); return all[Math.floor(all.length / 2)] ?? goal; }
+  const dead = c => nb(c).length === 1;
+  const score = c => Math.abs(off[c] - 3) - (dead(c) ? 0.5 : 0);
+  const best = Math.min(...cand.map(score));
+  const pool = cand.filter(c => score(c) === best);
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// ---------- 방 3: 정원 미로 (두 팀 동시, 서로의 레버) ----------
 export function makeRoom3(players, cs) {
-  const P = players.length;
-  const finds = [
-    { kind: 'footprint', label: `진흙 발자국: ${cs.footprint.e} ${cs.footprint.n}` },
-    { kind: 'flavor', label: '장미 덤불에 걸린 실밥 한 가닥' },
-    { kind: 'key', label: '정원 창고 열쇠 (창고 안에 시계탑 지도가 있어요)' },
-  ];
-  const segs = [0, 1, 2].map(k => {
-    const nav = players[k % P].id;
-    const drv = players[(k + 1) % P].id;
+  const teams = [];
+  for (let i = 0; i < players.length; i += 2) teams.push(players.slice(i, i + 2));
+  const two = teams.length > 1;
+  const finds = two
+    ? [[`진흙 발자국: ${cs.footprint.e} ${cs.footprint.n}`, '장미 덤불에 걸린 실밥 한 가닥'],
+       ['정원 창고 열쇠 (창고 안에 시계탑 지도가 있어요)', '깨진 화분 조각']]
+    : [[`진흙 발자국: ${cs.footprint.e} ${cs.footprint.n}`], ['정원 창고 열쇠 (창고 안에 시계탑 지도가 있어요)']];
+  const rounds = [0, 1].map(k => teams.map((t, ti) => {
+    const nav = t[k % t.length].id, drv = t[(k + 1) % t.length].id;
     const d = players.find(p => p.id === drv).diff;
     const size = [5, 6, 7][d - 1];
-    return { nav, drv, maze: makeMaze(size, size), pos: 0, fog: d === 3 ? 1 : 2, find: finds[k], done: false, viewers: [nav, drv] };
-  });
-  return { segs, seg: 0, elimAnswer: cs.e3.slice().sort(), elimDone: cs.e3.length === 0 };
+    const maze = makeMaze(size, size);
+    return {
+      team: ti, nav, drv, maze, pos: 0, fog: d === 3 ? 1 : 2,
+      lever: two ? placeLever(maze) : -1, leverPulled: !two, gateOpen: !two,
+      find: { label: finds[k][ti] }, done: false, viewers: [...new Set([nav, drv])],
+    };
+  }));
+  return { rounds, round: 0, elimAnswer: cs.e3.slice().sort(), elimDone: cs.e3.length === 0 };
 }
 
 // ---------- 방 4: 같은 그림 맞추기 + 알리바이 ----------

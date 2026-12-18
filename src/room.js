@@ -10,6 +10,7 @@ const WRONG = [15, 30, 45];
 const MISS = [3, 5, 8];
 const HINT = [15, 30, 45];
 const QUESTIONS = [5, 3, 2];
+const TEAM = ['🟠 A팀', '🔵 B팀'];
 const LOBBY_GRACE = 10 * 60000;
 const AI_CAP = 80;
 
@@ -23,7 +24,7 @@ const PRESET_Q = {
 const FALLBACK_ROOMS = [
   '현관 홀이에요. 그림 곳곳에 물건이 숨어 있어요. 각자 내 목록의 물건을 찾아보세요!',
   '박사님의 서재예요. 감시카메라 사진 두 장을 비교하면 범인의 흔적이 보일 거예요.',
-  '정원 미로예요. 지도를 보는 사람과 걷는 사람이 힘을 합쳐야 해요.',
+  '정원 미로예요. 두 팀이 동시에 미로를 풀어요. 서로의 레버를 당겨 줘야 둘 다 나갈 수 있어요.',
   '부엌과 식료품 창고예요. 카드 뒤에 숨은 쪽지로 거짓말쟁이를 찾아요.',
   '시계탑이에요. 톱니 네 개를 모두 맞추면 시계가 움직이고 비밀 글자가 나타나요.',
   '마지막 고발이에요. 용의자에게 질문하고, 범인과 숨긴 곳과 방법을 모두 맞춰 주세요!',
@@ -373,8 +374,9 @@ export class GameRoom {
       case 2: {
         const r = s.rooms.r3;
         return [
-          '지도 보는 사람이 "위, 아래, 왼쪽, 오른쪽"처럼 짧게 한 번에 하나씩 알려 주세요.',
-          '첫 구간에서 나온 발자국 무늬와 신발 표를 비교해 보세요. 무늬가 다른 사람은 범인이 아니에요.',
+          '지도 보는 사람이 "위, 아래, 왼쪽, 오른쪽"처럼 짧게 한 번에 하나씩 알려 주세요. 🔧 레버부터 들렀다가 🚪로 가요.',
+          '레버를 당기면 상대 팀 출구가 열려요. 당겼다고 큰 소리로 알려 주세요. 먼저 나간 팀은 상대 팀 지도를 보고 도와줄 수 있어요.',
+          '1라운드에서 나온 발자국 무늬와 신발 표를 비교해 보세요. 무늬가 다른 사람은 범인이 아니에요.',
           r.elimAnswer.length ? `제외할 사람: ${r.elimAnswer.map(name).join(', ')}` : '이번 방은 미로만 빠져나가면 돼요. 출구는 오른쪽 아래예요.',
         ];
       }
@@ -431,7 +433,8 @@ export class GameRoom {
       }
       case 2: {
         const r = s.rooms.r3;
-        r.segs.forEach(sg => { sg.done = true; this.note(sg.viewers, `발견: ${sg.find.label}`); });
+        r.rounds.flat().forEach(sg => { if (!sg.done) { sg.done = true; this.note(sg.viewers, `발견: ${sg.find.label}`); } });
+        r.round = r.rounds.length;
         r.elimDone = true;
         return this.clearRoom();
       }
@@ -530,19 +533,40 @@ export class GameRoom {
   r3(pid, m) {
     const r = this.s.rooms.r3;
     if (m.t === 'move') {
-      const sg = r.segs[r.seg];
-      if (!sg || sg.drv !== pid || sg.done) return;
+      const lanes = r.rounds[r.round];
+      const sg = lanes && lanes.find(x => x.drv === pid);
+      if (!sg || sg.done) return;
       const D = { up: [0, -1, 1], right: [1, 0, 2], down: [0, 1, 4], left: [-1, 0, 8] }[m.dir];
       if (!D) return;
       const mz = sg.maze, x = sg.pos % mz.w, y = Math.floor(sg.pos / mz.w);
       if (!(mz.cells[sg.pos] & D[2])) return this.sendTo1(pid, { t: 'bump' });
-      sg.pos = (y + D[1]) * mz.w + (x + D[0]);
+      const next = (y + D[1]) * mz.w + (x + D[0]);
+      if (next === mz.goal && !(sg.gateOpen && sg.leverPulled)) {
+        const why = !sg.leverPulled ? '우리 팀 🔧 레버를 먼저 당겨야 나갈 수 있어요.' : '출구가 잠겨 있어요. 상대 팀이 레버를 당겨 줘야 열려요.';
+        this.toast(sg.viewers, `🔒 ${why}`, 'bad');
+        return this.broadcast();
+      }
+      sg.pos = next;
       this.progress();
+      if (sg.pos === sg.lever && !sg.leverPulled) {
+        sg.leverPulled = true;
+        const other = lanes.find(o => o !== sg);
+        if (other) {
+          other.gateOpen = true;
+          this.toast(sg.viewers, '🔧 레버를 당겼어요! 상대 팀 출구가 열렸어요. 큰 소리로 알려 주세요.', 'good');
+          this.toast(other.viewers, `🔓 ${TEAM[sg.team]}이 레버를 당겨서 우리 출구가 열렸어요!`, 'good');
+        }
+      }
       if (sg.pos === mz.goal) {
         sg.done = true;
         this.note(sg.viewers, `발견: ${sg.find.label}`);
-        this.toast(sg.viewers, `구간 ${r.seg + 1} 통과! ${sg.find.label}`, 'good');
-        r.seg++;
+        this.toast(sg.viewers, `${TEAM[sg.team]} 탈출! ${sg.find.label}`, 'good');
+        const left = lanes.filter(o => !o.done);
+        if (left.length) this.toast(sg.viewers, '먼저 나왔어요. 이제 상대 팀 지도가 보여요. 길을 도와주세요!', 'good');
+        else if (r.round + 1 < r.rounds.length) {
+          r.round++;
+          this.toast(this.s.players.map(p => p.id), `${r.round + 1}라운드! 팀 안에서 지도와 걷기를 바꿔요.`, 'good');
+        } else r.round = r.rounds.length;
         this.checkR3();
       }
       return this.broadcast();
@@ -552,7 +576,7 @@ export class GameRoom {
 
   checkR3() {
     const r = this.s.rooms.r3;
-    if (r.elimDone && r.segs.every(sg => sg.done)) this.clearRoom();
+    if (r.elimDone && r.rounds.flat().every(sg => sg.done)) this.clearRoom();
   }
 
   sendTo1(pid, obj) { for (const [ws, p] of this.sockets) if (p === pid) this.sendTo(ws, obj); }
@@ -816,17 +840,33 @@ export class GameRoom {
 
   v3(pid) {
     const r = this.s.rooms.r3, cs = this.s.case;
-    const sg = r.segs[Math.min(r.seg, 2)];
-    const mz = sg.maze;
+    const nm = id => this.player(id)?.name || '';
+    const lanes = r.rounds[Math.min(r.round, r.rounds.length - 1)];
+    const mine = lanes.find(x => x.viewers.includes(pid));
+    const other = lanes.find(x => x !== mine);
     const out = {
-      seg: r.seg, segs: r.segs.map(x => ({ nav: this.player(x.nav).name, drv: this.player(x.drv).name, done: x.done })),
-      role: sg.done ? 'none' : sg.drv === pid && sg.nav === pid ? 'solo' : sg.drv === pid ? 'drv' : sg.nav === pid ? 'nav' : 'none',
-      w: mz.w, h: mz.h, pos: sg.pos, goal: mz.goal, fog: sg.fog,
+      round: r.round, nRounds: r.rounds.length, allDone: r.round >= r.rounds.length,
+      rounds: r.rounds.map(ls => ls.map(x => ({ team: TEAM[x.team], nav: nm(x.nav), drv: nm(x.drv), done: x.done, lever: x.leverPulled, gate: x.gateOpen }))),
       shoeTable: cs.suspects.map(x => ({ name: `${x.role} ${x.name}`, v: `${x.shoe.e} ${x.shoe.n}` })),
-      elimNeed: r.elimAnswer.length, elimDone: r.elimDone,
+      elimNeed: r.elimAnswer.length, elimDone: r.elimDone, role: 'none',
     };
-    if (out.role === 'nav' || out.role === 'solo') out.cells = mz.cells;
-    else if (out.role === 'drv') {
+    if (out.allDone || !mine) return out;
+    let sg = mine, full;
+    if (mine.done) {
+      if (!other || other.done) return out;
+      sg = other; out.role = 'help'; full = true;
+    } else {
+      out.role = mine.drv === pid && mine.nav === pid ? 'solo' : mine.drv === pid ? 'drv' : 'nav';
+      full = out.role !== 'drv';
+    }
+    const mz = sg.maze;
+    Object.assign(out, {
+      team: TEAM[sg.team], nav: nm(sg.nav), drv: nm(sg.drv), w: mz.w, h: mz.h, pos: sg.pos, goal: mz.goal,
+      lever: sg.lever, leverPulled: sg.leverPulled, gateOpen: sg.gateOpen, twoTeams: lanes.length > 1,
+      otherTeam: other ? { team: TEAM[other.team], nav: nm(other.nav), drv: nm(other.drv), lever: other.leverPulled, gate: other.gateOpen, done: other.done } : null,
+    });
+    if (full) out.cells = mz.cells;
+    else {
       const x0 = sg.pos % mz.w, y0 = Math.floor(sg.pos / mz.w);
       out.local = {};
       for (let dy = -sg.fog; dy <= sg.fog; dy++) for (let dx = -sg.fog; dx <= sg.fog; dx++) {

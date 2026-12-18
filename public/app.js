@@ -17,7 +17,7 @@ const NET_TXT = { good: '연결 좋음', ok: '연결 보통', weak: '연결 약�
 const ROOM_TASK = [
   ['내 목록의 물건이 그림 속에 숨어 있어요. 찾아서 누르세요. 두 번 누르면 크게 보여요. 엉뚱한 곳을 누르면 시간이 줄어요.', '🔑 키 물건을 찾으면 내 숫자가 나와요. 숫자와 순서 단서를 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
   ['짝과 서로 다른 사진을 말로 비교해 달라진 곳을 찾아 눌러요.', '바닥에 떨어진 증거와 옷 색 표로 범인이 아닌 사람을 골라요.'],
-  ['지도 담당이 말로 길을 알려 주고, 걷는 담당이 버튼으로 움직여요.', '첫 구간에서 나온 발자국과 신발 표로 범인이 아닌 사람을 골라요.'],
+  ['두 팀이 동시에 미로를 풀어요. 지도 담당이 말로 길을 알려 주고, 걷는 담당이 버튼으로 움직여요.', '🔧 레버를 당기면 상대 팀 출구가 열려요. 1라운드 발자국과 신발 표로 범인이 아닌 사람을 골라요.'],
   ['카드를 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요.', '짝을 맞추면 나오는 쪽지와 용의자들의 말을 비교해 거짓말쟁이를 골라요.'],
   ['각자 맡은 톱니 미니게임을 끝내면 글자 조각이 수첩에 생겨요.', '조각을 서로 말해 이어 붙이면 범인이 새벽 태엽을 숨긴 곳이 돼요.'],
   ['용의자에게 질문해 단서를 확인하고, 범인·숨긴 곳·방법을 모두 같게 골라요.', '고발할 때 근거를 한 문장 적으면 보너스 별을 받을 수 있어요.'],
@@ -197,12 +197,14 @@ function guideRows() {
       ['진행', `달라진 곳 ${fd}/${tot}${elimSt}`],
     ];
   } else if (V.roomIdx === 2) {
-    const role = { nav: '🗺️ 지도 담당 (길을 말로 알려 줘요)', drv: '🧒 걷는 담당 (주변만 보여요)', solo: '혼자 지도 보며 걷기', none: '지금은 쉬는 차례, 신발 표 맞춰 보기' }[r.role];
+    const role = { nav: '🗺️ 지도 담당 (길을 말로 알려 줘요)', drv: '🧒 걷는 담당 (주변만 보여요)', solo: '혼자 지도 보며 걷기', help: '먼저 나왔어요. 상대 팀 지도를 보고 도와주기', none: '신발 표 맞춰 보기' }[r.role];
+    const all = r.rounds.flat();
     rows = [
-      ['정답', `미로 3구간 빠져나오기 + ${el(r.elimNeed)}`],
-      ['내 역할', role],
-      ['단서', '첫 구간 출구의 발자국은 그 구간 두 사람 수첩에, 신발 표는 모두에게 있어요'],
-      ['진행', `구간 ${r.segs.filter(x => x.done).length}/3${elimSt}`],
+      ['정답', `${r.nRounds}라운드 모두 빠져나오기 + ${el(r.elimNeed)}`],
+      ['내 역할', (r.team ? r.team + ' · ' : '') + role],
+      ['협동', r.twoTeams === false ? '한 팀이라 레버 없이 출구가 열려 있어요' : '🔧 내 팀 레버를 당기면 상대 팀 🚪가 열려요. 둘 다 당겨야 나가요'],
+      ['단서', '1라운드 출구의 발자국은 그 팀 수첩에, 신발 표는 모두에게 있어요'],
+      ['진행', `탈출 ${all.filter(x => x.done).length}/${all.length}${elimSt}`],
     ];
   } else if (V.roomIdx === 3) {
     rows = [
@@ -506,8 +508,9 @@ function mazeSvg(r, full) {
     if (!(m & 4)) s += L(x, y + C, x + C, y + C);
     if (!(m & 8)) s += L(x, y, x, y + C);
   }
-  const gx = (r.goal % r.w) * C + C / 2, gy = Math.floor(r.goal / r.w) * C + C / 2;
-  if (full || r.local[r.goal] !== undefined) s += `<text x="${gx}" y="${gy}" font-size="26" text-anchor="middle" dominant-baseline="central">🚪</text>`;
+  const mark = (i, t) => { if (i < 0 || !(full || r.local[i] !== undefined)) return ''; return `<text x="${(i % r.w) * C + C / 2}" y="${Math.floor(i / r.w) * C + C / 2}" font-size="24" text-anchor="middle" dominant-baseline="central">${t}</text>`; };
+  s += mark(r.goal, r.gateOpen && r.leverPulled ? '🚪' : '🔒');
+  if (r.lever >= 0) s += mark(r.lever, r.leverPulled ? '✅' : '🔧');
   const px = (r.pos % r.w) * C + C / 2, py = Math.floor(r.pos / r.w) * C + C / 2;
   s += `<text x="${px}" y="${py}" font-size="26" text-anchor="middle" dominant-baseline="central">🧒</text></svg>`;
   return s;
@@ -515,17 +518,20 @@ function mazeSvg(r, full) {
 
 function renderR3() {
   const r = V.r;
-  const seg = r.segs[Math.min(r.seg, 2)];
+  const st = x => x.done ? '✔ 탈출' : `${x.lever ? '🔧✔' : '🔧…'} ${x.gate ? '🚪열림' : '🔒잠김'}`;
+  const board = `<div class="card">${r.rounds.map((ls, k) => `<p class="muted">${k + 1}라운드${k === r.round ? ' · 진행 중' : ''}</p>${ls.map(x => `<div class="sus"><span>${esc(x.team)} 🗺️ ${esc(x.nav)} → 🧒 ${esc(x.drv)}</span><span>${k < r.round || x.done ? '✔ 탈출' : k === r.round ? st(x) : ''}</span></div>`).join('')}`).join('')}</div>`;
+  const need = r.twoTeams ? (!r.leverPulled ? '먼저 🔧 레버에 들렀다가 🚪로 가요.' : !r.gateOpen ? '레버는 당겼어요. 상대 팀이 레버를 당기면 🚪가 열려요.' : '레버도 당기고 문도 열렸어요. 🚪로 가요!') : '🚪로 가요!';
   let main;
-  if (r.seg >= 3) main = `<div class="card good">✔ 미로를 모두 빠져나왔어요!</div>`;
-  else if (r.role === 'nav') main = `<p>🗺️ <b>지도 담당</b>이에요. ${esc(seg.drv)}님에게 길을 말로 알려 주세요. 🧒에서 🚪까지!</p>${mazeSvg(r, true)}`;
-  else if (r.role === 'drv') main = `<p>🧒 <b>걷는 담당</b>이에요. 주변만 보여요. ${esc(seg.nav)}님 말을 듣고 움직이세요.</p>${mazeSvg(r, false)}${dpad()}`;
-  else if (r.role === 'solo') main = `<p>🧒 혼자 지도를 보고 걸어요.</p>${mazeSvg(r, true)}${dpad()}`;
-  else main = `<p>지금은 ${esc(seg.nav)}님이 지도를 보고 ${esc(seg.drv)}님이 걷고 있어요. 발자국 단서와 신발 표를 맞춰 보세요.</p>`;
+  if (r.allDone) main = `<div class="card good">✔ 미로를 모두 빠져나왔어요!</div>`;
+  else if (r.role === 'nav') main = `<div class="card"><p>🗺️ <b>${esc(r.team)} 지도 담당</b>이에요. ${esc(r.drv)}님에게 길을 말로 알려 주세요. ${need}</p>${mazeSvg(r, true)}</div>`;
+  else if (r.role === 'drv') main = `<div class="card"><p>🧒 <b>${esc(r.team)} 걷는 담당</b>이에요. 주변만 보여요. ${esc(r.nav)}님 말을 듣고 움직이세요. ${need}</p>${mazeSvg(r, false)}${dpad()}</div>`;
+  else if (r.role === 'solo') main = `<div class="card"><p>🧒 <b>${esc(r.team)}</b> 혼자 지도를 보며 걸어요. ${need}</p>${mazeSvg(r, true)}${dpad()}</div>`;
+  else if (r.role === 'help') main = `<div class="card"><p>🙌 먼저 나왔어요! <b>${esc(r.team)}</b> 지도예요. ${esc(r.drv)}님 길을 같이 알려 주세요. ${need}</p>${mazeSvg(r, true)}</div>`;
+  else main = `<div class="card"><p>신발 표와 발자국을 맞춰 보세요.</p></div>`;
   return [
-    ['r3s', `<div class="card">${r.segs.map((x, i) => `<div class="sus"><span>구간 ${i + 1}: 🗺️ ${esc(x.nav)} → 🧒 ${esc(x.drv)}</span><span>${x.done ? '✔' : i === r.seg ? '진행 중' : ''}</span></div>`).join('')}</div>`],
+    ['r3s', board],
     ['r3m', main],
-    ['r3t', `<div class="card"><h3>👟 용의자 신발 바닥</h3>${r.shoeTable.map(x => `<div class="sus"><span>${esc(x.name)}</span><span>${esc(x.v)}</span></div>`).join('')}<p class="muted">첫 구간 출구에서 발자국이 나와요. 지도 담당과 걷는 담당 수첩에 적혀요.</p></div>`],
+    ['r3t', `<div class="card"><h3>👟 용의자 신발 바닥</h3>${r.shoeTable.map(x => `<div class="sus"><span>${esc(x.name)}</span><span>${esc(x.v)}</span></div>`).join('')}<p class="muted">1라운드 ${r.twoTeams === false ? '' : 'A팀 '}출구에서 발자국이 나와요. 그 팀 수첩에 적혀요.</p></div>`],
     ['r3e', elimCard(r)],
   ];
 }
