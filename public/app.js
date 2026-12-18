@@ -133,7 +133,26 @@ function sections(list) {
 
 function chrome(show) {
   for (const id of ['#top', '#bottom', '#log']) $(id).classList.toggle('hidden', !show);
+  requestAnimationFrame(layout);
 }
+
+// 아래 고정 줄(단서 줄, 수첩·힌트 버튼)의 실제 높이만큼 화면 아래 여백을 둬서 버튼이 가려지지 않게 한다
+function layout() {
+  const nav = $('#bottom'), log = $('#log'), typing = document.body.classList.contains('typing');
+  const nh = nav && !nav.classList.contains('hidden') && !typing ? nav.offsetHeight : 0;
+  if (log) log.style.bottom = nh + 'px';
+  const lh = log && !log.classList.contains('hidden') && !typing && log.textContent.trim() ? log.offsetHeight : 0;
+  document.body.style.paddingBottom = (nh + lh + 24) + 'px';
+  const d = $('#drawer'); if (d) d.style.bottom = nh + 'px';
+}
+window.addEventListener('resize', layout);
+if (window.ResizeObserver) { const ro = new ResizeObserver(layout); ['#bottom', '#log'].forEach(id => { const el = $(id); if (el) ro.observe(el); }); }
+document.addEventListener('focusin', e => {
+  if (!e.target.matches('input, textarea')) return;
+  document.body.classList.add('typing'); layout();
+  setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+});
+document.addEventListener('focusout', e => { if (e.target.matches('input, textarea')) { document.body.classList.remove('typing'); layout(); } });
 
 function render() {
   if (!V) return renderHome();
@@ -147,6 +166,7 @@ function render() {
   $('#noteCount').textContent = V.notes.length ? `(${V.notes.length})` : '';
   $('#log').innerHTML = V.log.slice(-2).map(l => `<div>🤖 ${esc(l)}</div>`).join('');
   renderDrawer();
+  requestAnimationFrame(layout);
   if (p === 'lobby') return renderLobby();
   if (p === 'intro') return renderIntro();
   if (p === 'result') return renderResult();
@@ -211,7 +231,10 @@ function renderDrawer() {
   d.innerHTML = `<h2>📒 내 수첩</h2><p class="muted">내 폰에만 보이는 단서예요. 필요한 건 말로 알려 주세요.</p>
     <ul>${V.notes.map(n => `<li>${esc(n)}</li>`).join('') || '<li class="muted">아직 단서가 없어요.</li>'}</ul>
     ${V.suspects ? `<h3>용의자</h3>${V.suspects.map(s => `<div class="tag">${esc(s.role)} ${esc(s.name)}</div>`).join('')}` : ''}
-    <button class="main" data-act="notes">닫기</button>`;
+    <button class="main" data-act="notes">닫기</button>
+    ${V.phase !== 'lobby' && V.phase !== 'end' ? (V.hostId === V.me.id
+      ? `<button class="danger" style="width:100%;margin-top:16px" data-act="endgame">게임 끝내기 (방장)</button><p class="muted">모두의 게임이 끝나고 정답이 공개돼요.</p>`
+      : `<p class="muted" style="margin-top:16px">게임 끝내기는 방장만 할 수 있어요.</p>`) : ''}`;
 }
 
 // ---------- 처음 화면 ----------
@@ -712,6 +735,11 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (a === 'ldiff') { profile.diff = +el.dataset.v; saveProfile(); return send({ t: 'update', diff: profile.diff }); }
+  if (a === 'endgame') {
+    if (!confirm('게임을 끝낼까요? 모두의 게임이 끝나고 정답이 공개돼요.')) return;
+    ui.notes = false;
+    return send({ t: 'endgame' });
+  }
   if (a === 'start') {
     const weak = V.players.filter(p => p.net === 'weak' || p.net === 'off');
     if (weak.length && !confirm(`${weak.map(p => p.name).join(', ')} 연결이 약해요. 그래도 시작할까요?`)) return;

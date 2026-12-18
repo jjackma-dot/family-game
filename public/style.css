@@ -1,6 +1,6 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; background: #14182b; color: #f4ecd8; font-family: system-ui, -apple-system, "Noto Sans KR", sans-serif; }
-body { min-height: 100vh; padding-bottom: 76px; }
+body { min-height: 100vh; padding-bottom: 150px; }
 .hidden { display: none !important; }
 h1 { font-size: 26px; margin: 8px 0; color: #f2c46d; text-align: center; }
 h2 { font-size: 20px; margin: 10px 0 6px; color: #f2c46d; }
@@ -81,3 +81,6 @@ svg.ico { width: 26px; height: 26px; color: #f3e6c4; }
 .guide { margin-top: 8px; padding-top: 8px; border-top: 1px solid #2f3a66; font-size: 14px; }
 .guide div { margin: 3px 0; }
 .guide b { color: #f5d36b; margin-right: 4px; }
+button.danger { background: #6b2a2a; color: #fff; }
+/* 글자를 입력하는 동안에는 아래 고정 줄을 숨겨 입력칸을 가리지 않게 */
+body.typing #log, body.typing nav#bottom { display: none !important; }

@@ -60,6 +60,14 @@ async function game(profiles, opts = {}) {
   }
   await send(socks[0], { t: 'start' });
   if (S.phase !== 'intro') throw new Error('no intro');
+  if (opts.abort) {
+    if (socks.length > 1) { await send(socks[1], { t: 'endgame' }); if (S.phase === 'end') throw new Error('non-host ended'); }
+    await send(socks[0], { t: 'endgame' });
+    if (S.phase !== 'end' || !S.aborted) throw new Error('host end failed');
+    const v = room.viewFor(pidOf(socks[0]));
+    if (!v.end || !v.r.answer) throw new Error('end view after abort');
+    return { aborted: true };
+  }
   views();
   const readyAll = async () => { for (const w of socks) await send(w, { t: 'ready' }); };
   const cs = S.case;
@@ -169,6 +177,7 @@ const runs = [];
 for (let i = 0; i < 40; i++) runs.push(await game(fam));
 for (let i = 0; i < 20; i++) runs.push(await game(fam.slice(0, 1 + (i % 4)).map(p => ({ ...p, diff: 1 + (i % 3) }))));
 console.log(runs.slice(0, 3), 'auto:', await game(fam, { auto: true }).catch(e => 'ERR ' + e.message));
+console.log("abort:", JSON.stringify(await game(fam, { abort: true })));
 if (process.env.CAPTURE) writeFileSync(process.env.CAPTURE, JSON.stringify(CAP));
 console.log('sim ok', runs.length);
 process.exit(0);

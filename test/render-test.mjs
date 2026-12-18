@@ -51,6 +51,19 @@ for (let i = 0; i < 5; i++) {
     if (!t().includes('키 물건 4개 = 숫자 4개') || !t().includes('남은 물건')) errors.push('lock board');
   } else if (!t().includes('정답') || !t().includes('진행')) errors.push('guide room' + i);
 }
+// 게임 끝내기: 방장에게만 버튼
+{
+  const rv = views.find(v => v.phase === 'room');
+  sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: { ...rv, hostId: rv.me.id } }) });
+  w.document.querySelector('nav#bottom [data-act=notes]').click();
+  if (!w.document.querySelector('#drawer [data-act=endgame]')) errors.push('host end button');
+  w.document.querySelector('#drawer [data-act=endgame]').click();
+  if (!sock.sent.some(m => m.t === 'endgame')) errors.push('endgame not sent');
+  sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: { ...rv, hostId: 'someone-else' } }) });
+  w.document.querySelector('nav#bottom [data-act=notes]').click();
+  if (w.document.querySelector('#drawer [data-act=endgame]')) errors.push('non-host sees end button');
+  w.document.querySelector('#drawer [data-act=notes]').click();
+}
 // 연결 끊김 안내
 sock.onclose();
 if (w.document.querySelector('#reconn').classList.contains('hidden')) errors.push('reconnect banner');

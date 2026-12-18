@@ -144,6 +144,11 @@ export class GameRoom {
         return this.advance();
       case 'hint':
         return this.onHint(pid);
+      case 'endgame':
+        // 게임 끝내기는 방장만
+        if (pid !== s.hostId) return this.toast([pid], '게임 끝내기는 방장만 할 수 있어요.', 'bad');
+        if (s.phase === 'lobby' || s.phase === 'end') return;
+        return this.abortGame();
     }
     if (s.phase !== 'room' && s.phase !== 'final') return;
     const r = s.roomIdx;
@@ -698,6 +703,22 @@ export class GameRoom {
     return keys.some(k => k && reason.includes(k));
   }
 
+  abortGame() {
+    const s = this.s, cs = s.case;
+    s.picks ||= {};
+    s.interrog ||= { left: 0, qa: [], hist: {} };
+    s.fin ||= { tries: 0, lastFeedback: null, done: true };
+    s.fin.success = false;
+    s.aborted = true;
+    s.timer = null;
+    s.endedAt = Date.now();
+    s.phase = 'end';
+    const culp = cs.suspects[cs.culprit];
+    s.ending = `방장이 게임을 중간에 끝냈어요. 범인은 ${culp.role} ${culp.name}였고, 새벽 태엽은 '${cs.hide.n}'에 숨겨져 있었어요. 다음엔 끝까지 함께 풀어 봐요!`;
+    this.toast(null, '방장이 게임을 끝냈어요.');
+    this.broadcast();
+  }
+
   async finish(success, ids) {
     const s = this.s, cs = s.case, f = s.fin, t = s.timer, now = Date.now();
     f.done = true;
@@ -749,7 +770,7 @@ export class GameRoom {
     if (s.phase === 'final' || s.phase === 'end') v.r = this.vFin(pid);
     if (s.phase === 'end') {
       const total = s.results.reduce((a, x) => a + (x?.stars || 0), 0);
-      v.end = { ending: s.ending, total, title: total >= 16 ? '전설의 탐정단' : total >= 11 ? '명탐정단' : '견습 탐정단', seconds: Math.round(((s.endedAt || Date.now()) - s.startedAt) / 1000), success: s.fin?.success };
+      v.end = { ending: s.ending, total, title: s.aborted ? '중간에 끝낸 게임' : total >= 16 ? '전설의 탐정단' : total >= 11 ? '명탐정단' : '견습 탐정단', seconds: Math.round(((s.endedAt || Date.now()) - s.startedAt) / 1000), success: s.fin?.success };
     }
     return v;
   }
