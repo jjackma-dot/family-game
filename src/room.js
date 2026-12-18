@@ -272,7 +272,6 @@ export class GameRoom {
     s.phase = i === 5 ? 'final' : 'room';
     if (i === 0) {
       s.rooms.r1 = makeRoom1(P);
-      s.rooms.r1.clues.forEach((c, j) => this.note([s.rooms.r1.clueOwner[j]], `순서 단서: ${c}`));
     } else if (i === 1) {
       s.rooms.r2 = makeRoom2(P, cs);
     } else if (i === 2) {
@@ -359,7 +358,7 @@ export class GameRoom {
         const r = s.rooms.r1;
         return [
           '그림을 두 번 누르면 크게 보여요. 벽지 무늬, 가구 가장자리, 외투와 화분 뒤, 바닥 결 사이를 살펴보세요. 물건은 뒤집히거나 돌아가 있을 수 있어요.',
-          '🔑 키 물건을 찾으면 내 숫자가 수첩에 생겨요. 순서 단서는 숫자 주인이 아닌 사람 수첩에 있으니 서로 읽어 주세요.',
+          '물건마다 🔑 숫자, 📜 순서 단서, 💡 확인 힌트 중 하나가 숨어 있어요. 찾은 것은 수첩에 적히니 서로 읽어 주세요.',
           `번호 앞 두 자리는 ${r.code.slice(0, 2)}예요.`,
         ];
       }
@@ -473,7 +472,12 @@ export class GameRoom {
       if (key) {
         this.note([pid], `🔑 ${key.n} → 숫자 ${key.digit}`);
         this.toast([pid], `🔑 키 물건 ${key.n}! 내 숫자는 ${key.digit}이에요. 다른 사람에게 알려 주세요.`, 'good');
-      } else this.toast([pid], `${it.n} 찾았어요!`, 'good');
+      } else {
+        const inf = r.info?.[it.id];
+        if (inf?.kind === 'clue') { this.note([pid], `📜 순서 단서: ${inf.txt}`); this.toast([pid], `📜 ${it.n}에서 순서 단서! ${inf.txt}`, 'good'); }
+        else if (inf) { this.note([pid], `💡 확인 힌트: ${inf.txt}`); this.toast([pid], `💡 ${it.n}에서 힌트! ${inf.txt}`, 'good'); }
+        else this.toast([pid], `${it.n} 찾았어요!`, 'good');
+      }
       return this.broadcast();
     }
     if (m.t === 'lock') {
@@ -534,7 +538,12 @@ export class GameRoom {
     const r = this.s.rooms.r3;
     if (m.t === 'move') {
       const lanes = r.rounds[r.round];
-      const sg = lanes && lanes.find(x => x.drv === pid);
+      if (!lanes) return;
+      // 걷는 사람이 나가 있으면 같은 팀(또는 먼저 나온 팀)이 대신 걸을 수 있다
+      const on = this.connectedIds();
+      const myLane = lanes.find(x => x.viewers.includes(pid));
+      const sg = lanes.find(x => x.drv === pid && !x.done)
+        || lanes.find(x => !x.done && !on.includes(x.drv) && (x === myLane || myLane?.done));
       if (!sg || sg.done) return;
       const D = { up: [0, -1, 1], right: [1, 0, 2], down: [0, 1, 4], left: [-1, 0, 8] }[m.dir];
       if (!D) return;
@@ -807,16 +816,19 @@ export class GameRoom {
       found: r.scene.filter(o => r.found[o.id]).map(o => ({ x: o.x, y: o.y, s: o.s, mine: o.owner === pid })),
       list: r.scene.filter(o => o.owner === pid).map(o => {
         const kq = keyOf(o.id), f = !!r.found[o.id];
-        return { pic: me.diff === 1 ? ICONS.find(i => i.k === o.k)?.d : null, label: me.diff === 3 && me.age === 'adult' ? o.r : o.n, key: !!kq, digit: kq && f ? kq.digit : null, f };
+        const inf = r.info?.[o.id];
+        return { pic: me.diff === 1 ? ICONS.find(i => i.k === o.k)?.d : null, label: me.diff === 3 && me.age === 'adult' ? o.r : o.n, f,
+          got: !f ? null : kq ? 'key' : inf?.kind || null, digit: kq && f ? kq.digit : null, txt: f && inf ? inf.txt : null };
       }),
       board: this.s.players.map(p => ({
         name: p.name, me: p.id === pid,
         keys: r.keyItems.filter(q => q.owner === p.id).length,
         keysFound: r.keyItems.filter(q => q.owner === p.id && r.found[q.id]).length,
-        clues: r.clueOwner.filter(c => c === p.id).length,
+        clues: r.scene.filter(o => o.owner === p.id && r.found[o.id] && r.info?.[o.id]?.kind === 'clue').length,
+        hints: r.scene.filter(o => o.owner === p.id && r.found[o.id] && r.info?.[o.id]?.kind === 'hint').length,
         left: r.scene.filter(o => o.owner === p.id && !r.found[o.id]).length,
       })),
-      tries: r.tries.slice(-3),
+      tries: r.tries.slice(-3), nClues: r.clues.length,
     };
   }
 
@@ -861,7 +873,7 @@ export class GameRoom {
     }
     const mz = sg.maze;
     Object.assign(out, {
-      team: TEAM[sg.team], nav: nm(sg.nav), drv: nm(sg.drv), w: mz.w, h: mz.h, pos: sg.pos, goal: mz.goal,
+      team: TEAM[sg.team], nav: nm(sg.nav), drv: nm(sg.drv), drvAway: !this.connectedIds().includes(sg.drv), w: mz.w, h: mz.h, pos: sg.pos, goal: mz.goal,
       lever: sg.lever, leverPulled: sg.leverPulled, gateOpen: sg.gateOpen, twoTeams: lanes.length > 1,
       otherTeam: other ? { team: TEAM[other.team], nav: nm(other.nav), drv: nm(other.drv), lever: other.leverPulled, gate: other.gateOpen, done: other.done } : null,
     });

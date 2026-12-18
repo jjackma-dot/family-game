@@ -48,7 +48,7 @@ for (let i = 0; i < 5; i++) {
   sock.onmessage({ data: JSON.stringify({ t: 'state', now: Date.now(), v: rv }) });
   if (i === 0) {
     if (!w.document.querySelector('#hscene path')) errors.push('hidden scene');
-    if (!t().includes('키 물건 4개 = 숫자 4개') || !t().includes('남은 물건')) errors.push('lock board');
+    if (!t().includes('키 물건 4개 = 숫자 4개') || !t().includes('순서 단서')) errors.push('lock board');
   } else if (!t().includes('정답') || !t().includes('진행')) errors.push('guide room' + i);
 }
 // 게임 끝내기: 방장에게만 버튼

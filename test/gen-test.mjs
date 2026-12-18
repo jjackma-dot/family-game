@@ -38,7 +38,19 @@ for (let t = 0; t < 500; t++) {
   assert.ok(r1.clues.length >= 1);
   const ids = new Set(r1.scene.map(s => s.k));
   assert.equal(ids.size, r1.scene.length, 'unique icons in scene');
-  for (const p of players) assert.equal(r1.scene.filter(o => o.owner === p.id).length, [4, 5, 6][p.diff - 1], 'items per diff');
+  for (const p of players) assert.ok(r1.scene.filter(o => o.owner === p.id).length >= [4, 5, 6][p.diff - 1], 'items per diff');
+  // 키 아닌 물건은 모두 순서 단서나 확인 힌트를 가진다
+  for (const o of r1.scene.filter(o => o.owner)) {
+    const isKey = r1.keyItems.some(q => q.id === o.id);
+    assert.ok(isKey ? !r1.info[o.id] : !!r1.info[o.id], 'info on every non-key item');
+  }
+  assert.equal(Object.values(r1.info).filter(x => x.kind === 'clue').length, r1.clues.length, 'every clue placed');
+  for (const x of Object.values(r1.info).filter(x => x.kind === 'hint')) {
+    const d = [...r1.code].map(Number), P = ['첫째', '둘째', '셋째', '넷째'];
+    const m = x.txt.match(/^(\S+) 자리 숫자는 (홀수|짝수)/); if (m) assert.equal(d[P.indexOf(m[1])] % 2 === 1, m[2] === '홀수', x.txt);
+    const n = x.txt.match(/^(\S+) 자리 숫자는 (\d)이\(가\) 아니/); if (n) assert.notEqual(d[P.indexOf(n[1])], +n[2], x.txt);
+    const t = x.txt.match(/더하면 (\d+)/); if (t) assert.equal(d.reduce((a, b) => a + b, 0), +t[1], x.txt);
+  }
   assert.equal(r1.keyItems.length, 4);
   assert.equal(new Set(r1.keyItems.map(q => q.id)).size, 4, 'distinct key items');
   for (const q of r1.keyItems) assert.equal(r1.scene[q.id].owner, q.owner);

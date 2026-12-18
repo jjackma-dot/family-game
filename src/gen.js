@@ -97,44 +97,72 @@ export function makeOrderClues(order, labels, withKeys = false) {
   return withKeys ? chosen.map(c => ({ txt: c.txt, ks: c.ks })) : chosen.map(c => c.txt);
 }
 
+const POS = ['첫째', '둘째', '셋째', '넷째'];
+// 자물쇠 번호에 대해 참인 확인 힌트들
+export function makeCheckHints(code, order, labels) {
+  const d = [...code].map(Number);
+  const out = [];
+  d.forEach((v, i) => {
+    out.push(`${POS[i]} 자리 숫자는 ${v % 2 ? '홀수' : '짝수'}예요.`);
+    out.push(`${POS[i]} 자리 숫자는 ${v >= 5 ? '5 이상' : '5보다 작아'}요.`.replace('5 이상요', '5 이상이에요'));
+  });
+  out.push(`네 자리 숫자를 모두 더하면 ${d.reduce((a, b) => a + b, 0)}이에요.`);
+  order.forEach((k, i) => {
+    const wrong = shuffle([0, 1, 2, 3].filter(j => j !== i))[0];
+    out.push(`${labels[k]} 숫자는 ${POS[wrong]} 자리가 아니에요.`);
+  });
+  const extra = [];
+  d.forEach((v, i) => { for (let x = 0; x < 10; x++) if (x !== v) extra.push(`${POS[i]} 자리 숫자는 ${x}이(가) 아니에요.`); });
+  return [...shuffle(out), ...shuffle(extra)];
+}
+
 export function makeRoom1(players) {
   const P = players.length;
-  const per = players.map(p => [4, 5, 6][p.diff - 1]);
-  const total = per.reduce((a, b) => a + b, 0);
   const bank = shuffle(ICONS);
-  const decoyN = Math.min(6, bank.length - total);
-  let k = 0;
-  const objs = [];
-  players.forEach((p, i) => {
-    bank.slice(k, k + per[i]).forEach(ic => objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: p.diff, owner: p.id }));
-    k += per[i];
-  });
-  bank.slice(k, k + decoyN).forEach((ic, j) => objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: 1 + (j % 3), owner: null }));
-  const { svg, placed } = makeHall(shuffle(objs));
-  const scene = placed.map((o, i) => ({ id: i, k: o.k, n: o.n, r: o.r, x: o.x, y: o.y, s: o.s, owner: o.owner }));
-  // 키 물건 4개: 사람마다 돌아가며 1개씩 (3명이면 한 명이 2개)
-  const keyItems = [];
-  for (let j = 0; j < 4; j++) {
-    const pl = players[j % P];
-    const mine = scene.filter(o => o.owner === pl.id && !keyItems.some(q => q.id === o.id));
-    const it = mine[rnd(mine.length)];
-    keyItems.push({ id: it.id, k: it.k, n: it.n, owner: pl.id, digit: rnd(10) });
-  }
+  // 1) 키 물건 4개: 사람마다 돌아가며 1개씩 (3명이면 한 명이 2개)
+  const keyIcons = [0, 1, 2, 3].map(j => ({ ic: bank.pop(), owner: players[j % P].id }));
   const order = shuffle([0, 1, 2, 3]);
-  const code = order.map(j => keyItems[j].digit).join('');
-  const clueObjs = makeOrderClues(order, keyItems.map(q => q.n), true);
+  const digits = keyIcons.map(() => rnd(10));
+  const code = order.map(j => digits[j]).join('');
+  const labels = keyIcons.map(q => q.ic.n);
+  const clueObjs = makeOrderClues(order, labels, true);
   const clues = clueObjs.map(c => c.txt);
-  // 단서는 그 단서에 나온 숫자의 주인이 아닌 사람에게, 고르게 나눠 준다
+  // 2) 순서 단서는 그 단서에 나온 숫자의 주인이 아닌 사람에게, 고르게
   const load = Object.fromEntries(players.map(p => [p.id, 0]));
   const clueOwner = clueObjs.map(c => {
-    const owners = c.ks.map(j => keyItems[j].owner);
+    const owners = c.ks.map(j => keyIcons[j].owner);
     let cand = players.filter(p => !owners.includes(p.id));
     if (!cand.length) cand = players;
     cand = cand.slice().sort((a, b) => load[a.id] - load[b.id]);
     load[cand[0].id]++;
     return cand[0].id;
   });
-  return { svg, scene, keyItems, order, code, clues, clueOwner, found: {}, tries: [] };
+  // 3) 사람마다 물건 수: 난이도 기본값, 모자라면 키+단서+힌트 1개가 들어가게 늘림
+  const objs = [];
+  const want = {};
+  players.forEach(p => {
+    const keys = keyIcons.filter(q => q.owner === p.id);
+    want[p.id] = Math.max([4, 5, 6][p.diff - 1], keys.length + load[p.id] + 1);
+    keys.forEach(q => objs.push({ k: q.ic.k, n: q.ic.n, r: q.ic.r, diff: p.diff, owner: p.id }));
+    for (let j = keys.length; j < want[p.id]; j++) { const ic = bank.pop(); objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: p.diff, owner: p.id }); }
+  });
+  const decoyN = Math.min(6, bank.length);
+  for (let j = 0; j < decoyN; j++) { const ic = bank.pop(); objs.push({ k: ic.k, n: ic.n, r: ic.r, diff: 1 + (j % 3), owner: null }); }
+  const { svg, placed } = makeHall(shuffle(objs));
+  const scene = placed.map((o, i) => ({ id: i, k: o.k, n: o.n, r: o.r, x: o.x, y: o.y, s: o.s, owner: o.owner }));
+  const keyItems = keyIcons.map((q, j) => { const it = scene.find(o => o.k === q.ic.k); return { id: it.id, k: it.k, n: it.n, owner: q.owner, digit: digits[j] }; });
+  // 4) 키 아닌 물건마다 순서 단서 또는 확인 힌트
+  const info = {};
+  const free = id => scene.filter(o => o.owner === id && !keyItems.some(q => q.id === o.id) && !info[o.id]);
+  clues.forEach((txt, j) => {
+    let it = free(clueOwner[j])[0];
+    if (!it) { const alt = players.find(p => free(p.id).length); if (alt) { clueOwner[j] = alt.id; it = free(alt.id)[0]; } }
+    if (it) info[it.id] = { kind: 'clue', txt };
+  });
+  const hints = makeCheckHints(code, order, labels);
+  let h = 0;
+  for (const o of shuffle(scene.filter(o => o.owner))) if (!keyItems.some(q => q.id === o.id) && !info[o.id]) info[o.id] = { kind: 'hint', txt: hints[h++ % hints.length] };
+  return { svg, scene, keyItems, order, code, clues, clueOwner, info, found: {}, tries: [] };
 }
 
 // ---------- 방 2: 틀린그림찾기 ----------

@@ -15,7 +15,7 @@ let net = { up: false, rtt: null, lastPong: 0, check: null, ai: null };
 const NET_DOT = { good: '🟢', ok: '🟡', weak: '🟠', off: '🔴' };
 const NET_TXT = { good: '연결 좋음', ok: '연결 보통', weak: '연결 약함', off: '끊김' };
 const ROOM_TASK = [
-  ['내 목록의 물건이 그림 속에 숨어 있어요. 찾아서 누르세요. 두 번 누르면 크게 보여요. 엉뚱한 곳을 누르면 시간이 줄어요.', '🔑 키 물건을 찾으면 내 숫자가 나와요. 숫자와 순서 단서를 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
+  ['내 목록의 물건이 그림 속에 숨어 있어요. 찾아서 누르세요. 두 번 누르면 크게 보여요. 엉뚱한 곳을 누르면 시간이 줄어요.', '물건마다 🔑 숫자, 📜 순서 단서, 💡 확인 힌트가 나와요. 서로 말로 모아 자물쇠 네 자리를 맞춰요.'],
   ['짝과 서로 다른 사진을 말로 비교해 달라진 곳을 찾아 눌러요.', '바닥에 떨어진 증거와 옷 색 표로 범인이 아닌 사람을 골라요.'],
   ['두 팀이 동시에 미로를 풀어요. 지도 담당이 말로 길을 알려 주고, 걷는 담당이 버튼으로 움직여요.', '🔧 레버를 당기면 상대 팀 출구가 열려요. 1라운드 발자국과 신발 표로 범인이 아닌 사람을 골라요.'],
   ['카드를 뒤집으면 그림 이름을 말하고, 같은 그림을 가진 사람이 바로 뒤집어 짝을 맞춰요.', '짝을 맞추면 나오는 쪽지와 용의자들의 말을 비교해 거짓말쟁이를 골라요.'],
@@ -419,17 +419,18 @@ function icon(d, cls = 'ico') {
 function renderR1() {
   const r = V.r;
   const left = r.list.filter(i => !i.f).length;
-  const items = r.list.map(i => `<span class="${i.f ? 'done' : ''}">${i.pic ? icon(i.pic) : ''}${i.key ? '🔑' : ''}${esc(i.label)}${i.digit !== null ? ` → <b>${i.digit}</b>` : ''}</span>`).join('');
-  const multi = r.board.some(b => b.keys !== 1);
-  const share = multi ? r.board.filter(b => b.keys).map(b => `${b.name} ${b.keys}개`).join(', ') : '한 사람에 1개씩';
-  const board = r.board.map(b => `<div class="sus"><span>${b.me ? '<b>' : ''}${esc(b.name)}${b.me ? ' (나)</b>' : ''}</span><span>🔑 ${b.keysFound}/${b.keys} · 📜 단서 ${b.clues} · 남은 물건 ${b.left}</span></div>`).join('');
+  const mark = { key: '🔑', clue: '📜', hint: '💡' };
+  const items = r.list.map(i => `<span class="${i.f ? 'done' : ''}">${i.pic ? icon(i.pic) : ''}${i.got ? mark[i.got] : ''}${esc(i.label)}${i.digit !== null ? ` → <b>${i.digit}</b>` : ''}</span>`).join('');
+  const found = r.list.filter(i => i.txt).map(i => `<p>${mark[i.got]} ${esc(i.txt)}</p>`).join('');
+  const share = r.board.every(b => b.keys === 1) ? '한 사람에 1개씩' : r.board.filter(b => b.keys).map(b => `${b.name} ${b.keys}개`).join(', ');
+  const board = r.board.map(b => `<div class="sus"><span>${b.me ? '<b>' : ''}${esc(b.name)}${b.me ? ' (나)</b>' : ''}</span><span>🔑 ${b.keysFound}/${b.keys} · 📜 ${b.clues} · 💡 ${b.hints} · 남은 ${b.left}</span></div>`).join('');
   const tries = r.tries.length ? `<p class="muted">${r.tries.map(t => `${esc(t.by)}: ${t.code} → 자리 맞음 ${t.hit}개`).join('<br>')}</p>` : '';
   return [
     ['r1s', r1Scene(r)],
     ['r1l', `<div class="card"><h3>내가 찾을 것 <span class="muted">남은 ${left}개</span></h3><div class="list">${items}</div>
-      <p class="muted">🔑 표시가 키 물건이에요. 찾으면 내 숫자가 나와요.</p></div>`],
+      <p class="muted">물건마다 🔑 숫자, 📜 순서 단서, 💡 확인 힌트 중 하나가 숨어 있어요. 어느 게 키인지는 찾아야 알아요.</p>${found ? `<div class="guide">${found}</div>` : ''}</div>`],
     ['r1k', `<div class="card"><h3>🔒 자물쇠 4자리 <span class="slots">_ _ _ _</span></h3>
-      <p>키 물건 4개 = 숫자 4개 (${esc(share)}). 순서 단서는 숫자 주인이 아닌 사람 수첩에 있어요. 숫자와 단서를 말로 모아 맞춰요.</p>
+      <p>키 물건 4개 = 숫자 4개 (${esc(share)}). 📜 순서 단서 ${r.nClues}개와 💡 힌트는 키가 아닌 물건에서 나와요. 서로 읽어 주며 맞춰요.</p>
       ${board}
       <div class="row"><input id="lockIn" inputmode="numeric" maxlength="4" placeholder="0000"><button data-act="lock">열기</button></div>${tries}</div>`],
   ];
@@ -523,10 +524,10 @@ function renderR3() {
   const need = r.twoTeams ? (!r.leverPulled ? '먼저 🔧 레버에 들렀다가 🚪로 가요.' : !r.gateOpen ? '레버는 당겼어요. 상대 팀이 레버를 당기면 🚪가 열려요.' : '레버도 당기고 문도 열렸어요. 🚪로 가요!') : '🚪로 가요!';
   let main;
   if (r.allDone) main = `<div class="card good">✔ 미로를 모두 빠져나왔어요!</div>`;
-  else if (r.role === 'nav') main = `<div class="card"><p>🗺️ <b>${esc(r.team)} 지도 담당</b>이에요. ${esc(r.drv)}님에게 길을 말로 알려 주세요. ${need}</p>${mazeSvg(r, true)}</div>`;
+  else if (r.role === 'nav') main = `<div class="card"><p>🗺️ <b>${esc(r.team)} 지도 담당</b>이에요. 🧒가 ${esc(r.drv)}님 위치예요. 말로 길을 알려 주세요. ${need}</p>${r.drvAway ? `<p class="muted">${esc(r.drv)}님 연결이 끊겨서 내가 대신 움직일 수 있어요.</p>` : ''}${mazeSvg(r, true)}${r.drvAway ? dpad() : ''}</div>`;
   else if (r.role === 'drv') main = `<div class="card"><p>🧒 <b>${esc(r.team)} 걷는 담당</b>이에요. 주변만 보여요. ${esc(r.nav)}님 말을 듣고 움직이세요. ${need}</p>${mazeSvg(r, false)}${dpad()}</div>`;
   else if (r.role === 'solo') main = `<div class="card"><p>🧒 <b>${esc(r.team)}</b> 혼자 지도를 보며 걸어요. ${need}</p>${mazeSvg(r, true)}${dpad()}</div>`;
-  else if (r.role === 'help') main = `<div class="card"><p>🙌 먼저 나왔어요! <b>${esc(r.team)}</b> 지도예요. ${esc(r.drv)}님 길을 같이 알려 주세요. ${need}</p>${mazeSvg(r, true)}</div>`;
+  else if (r.role === 'help') main = `<div class="card"><p>🙌 먼저 나왔어요! <b>${esc(r.team)}</b> 지도예요. 🧒가 ${esc(r.drv)}님 위치예요. 길을 같이 알려 주세요. ${need}</p>${mazeSvg(r, true)}${r.drvAway ? dpad() : ''}</div>`;
   else main = `<div class="card"><p>신발 표와 발자국을 맞춰 보세요.</p></div>`;
   return [
     ['r3s', board],

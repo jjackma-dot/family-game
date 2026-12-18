@@ -95,6 +95,7 @@ async function game(profiles, opts = {}) {
     for (const it of r.scene.filter(x => x.owner)) await send(it.owner, { t: 'tap', x: it.x, y: it.y });
     if (r.scene.some(x => x.owner && !r.found[x.id])) throw new Error('item not found by tap');
     for (const k of r.keyItems) if (!(S.notes[k.owner] || []).some(n => n.includes(String(k.digit)))) throw new Error('digit note missing');
+    for (const c of r.clues) if (!Object.values(S.notes).flat().some(n => n.includes(c))) throw new Error('clue note missing');
     await send(socks[1 % socks.length], { t: 'lock', code: '0000' === r.code ? '1111' : '0000' });
     await send(socks[0], { t: 'lock', code: r.code });
   }
@@ -130,6 +131,18 @@ async function game(profiles, opts = {}) {
         await walk(a, toGoal.slice(0, -1));
         await walk(a, toGoal.slice(-1));
         if (a.pos === mzA.goal || a.done) throw new Error('exited without levers');
+        // 걷는 사람 연결이 끊기면 지도 담당이 대신 걷는다
+        if (k === 1) {
+          const b = lanes[1];
+          if (b.nav !== b.drv) {
+            const ws = [...room.sockets.entries()].find(([, p]) => p === b.drv)[0];
+            room.sockets.set(ws, null);
+            const p0 = b.pos, mz = b.maze, dir = (mz.cells[p0] & 2) ? 'right' : 'down';
+            await send(b.nav, { t: 'move', dir });
+            if (b.pos === p0) throw new Error('nav could not walk for away walker');
+            room.sockets.set(ws, b.drv);
+          }
+        }
         // 각 팀 레버 당기기
         for (const sg of lanes) { await walk(sg, bfs(sg.maze, sg.pos, sg.lever)); if (!sg.leverPulled) throw new Error('lever not pulled'); }
         if (!lanes.every(sg => sg.gateOpen)) throw new Error('gate not opened');
